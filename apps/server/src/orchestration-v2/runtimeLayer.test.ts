@@ -117,6 +117,7 @@ import { layerNoTaskFolders } from "../../testkit/ProviderTurnStartFixtures.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
 import { shellStreamItemFromThreadShell } from "./ShellStream.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ThreadWorkspaceService from "../project/ThreadWorkspaceService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
@@ -7261,6 +7262,7 @@ it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
         ...create,
       });
       let sent = 0;
+      let finished = 0;
       const send = (
         extra: {
           readonly instanceId?: ProviderInstanceId;
@@ -7288,15 +7290,16 @@ it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
           return yield* orchestrator.getThreadProjection(threadId);
         });
       /** Ends the latest run so the thread is idle; optionally on a usage limit. */
-      const finish = (usageLimit = false) =>
+      const finish = (usageLimit = false, noReset = false) =>
         Effect.gen(function* () {
           const run = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
           const now = yield* DateTime.now;
+          finished += 1;
           yield* events.write({
-            commandId: CommandId.make(`router:finish:${key}:${sent}`),
+            commandId: CommandId.make(`router:finish:${key}:${finished}`),
             events: [
               {
-                id: EventId.make(`router:run:${key}:${sent}`),
+                id: EventId.make(`router:run:${key}:${finished}`),
                 type: "run.updated",
                 threadId,
                 occurredAt: now,
@@ -7305,12 +7308,12 @@ it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
               ...(usageLimit
                 ? [
                     {
-                      id: EventId.make(`router:error:${key}:${sent}`),
+                      id: EventId.make(`router:error:${key}:${finished}`),
                       type: "turn-item.updated" as const,
                       threadId,
                       occurredAt: now,
                       payload: {
-                        id: TurnItemId.make(`router:error:${key}:${sent}`),
+                        id: TurnItemId.make(`router:error:${key}:${finished}`),
                         type: "error" as const,
                         threadId,
                         runId: run.id,
@@ -7330,7 +7333,9 @@ it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
                           message: "Plan limit reached.",
                           code: "usageLimitExceeded",
                           retryable: null,
-                          resetAt: DateTime.formatIso(DateTime.add(now, { minutes: 1 })),
+                          resetAt: noReset
+                            ? null
+                            : DateTime.formatIso(DateTime.add(now, { minutes: 1 })),
                         },
                       },
                     },
@@ -7402,6 +7407,102 @@ it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
     }),
   );
 
+  /** A usage-limit sweep of its own, run only when the test calls it. */
+  const makeSweep = Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const attempts: Array<{ readonly threadId: ThreadId; readonly refuse: boolean }> = [];
+    const refused = new Set<ThreadId>();
+    let sweep: Effect.Effect<void> | undefined;
+    yield* Layer.build(
+      Layer.fresh(UsageLimitRecoveryWorker.layer).pipe(
+        Layer.provide(
+          Layer.succeed(Scheduler.Scheduler, {
+            register: <E, R>(_name: string, work: Effect.Effect<void, E, R>) =>
+              Effect.gen(function* () {
+                const context = yield* Effect.context<R>();
+                sweep = work.pipe(Effect.provideContext(context), Effect.orDie);
+              }),
+          }),
+        ),
+        Layer.provide(layerRouterProviders),
+        Layer.provide(
+          Layer.succeed(ThreadManagementService.ThreadManagementService, {
+            ...threads,
+            dispatch: (command) => {
+              if (command.type === "message.dispatch" && "accountFailoverOfRunId" in command) {
+                const refuse = refused.has(command.threadId);
+                attempts.push({ threadId: command.threadId, refuse });
+                if (refuse) return Effect.die("refused");
+              }
+              return threads.dispatch(command);
+            },
+          }),
+        ),
+      ),
+    );
+    return { run: Effect.suspend(() => sweep!), attempts, refused };
+  });
+
+  it.effect("0001 AC-5 one failover per target account per sweep", () =>
+    Effect.gen(function* () {
+      const first = yield* setup("herd-a");
+      const second = yield* setup("herd-b");
+      const sweep = yield* makeSweep;
+      yield* first.send();
+      yield* second.send();
+      yield* first.finish(true);
+      yield* second.finish(true);
+      yield* sweep.run;
+      assert.equal(sweep.attempts.length, 1);
+      yield* sweep.run;
+      assert.deepEqual(sweep.attempts.map((attempt) => attempt.threadId).toSorted(), [
+        first.threadId,
+        second.threadId,
+      ]);
+    }),
+  );
+
+  it.effect("0001 AC-5 a refused failover is tried once and recorded", () =>
+    Effect.gen(function* () {
+      const thread = yield* setup("refused");
+      const sweep = yield* makeSweep;
+      sweep.refused.add(thread.threadId);
+      yield* thread.send();
+      yield* thread.finish(true);
+      yield* sweep.run;
+      yield* sweep.run;
+      assert.equal(sweep.attempts.filter((a) => a.threadId === thread.threadId).length, 1);
+      const after = yield* thread.orchestrator.getThreadProjection(thread.threadId);
+      assert.equal(after.runs.length, 1);
+      assert.equal(after.thread.accountRoute?.failoverRunId, after.runs[0]!.id);
+    }),
+  );
+
+  it.effect("0001 AC-5 the handler refuses a failover that no longer applies", () =>
+    Effect.gen(function* () {
+      const thread = yield* setup("stale-failover");
+      const sent = yield* thread.send();
+      yield* thread.finish(true);
+      yield* thread.send({ instanceId: claudeInstanceId, accountPick: "manual" });
+      const failure = yield* thread.orchestrator
+        .dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("router:stale-failover"),
+          messageId: MessageId.make("router:stale-failover"),
+          threadId: thread.threadId,
+          text: "Continue where you left off.",
+          attachments: [],
+          modelSelection: claudeSelection(claudeInstanceId),
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "agent",
+          creationSource: "server",
+          accountFailoverOfRunId: sent.runs[0]!.id,
+        })
+        .pipe(Effect.flip);
+      assert.include(String(failure.cause), "failed over");
+    }),
+  );
+
   it.effect("0001 AC-6 a named account pins the thread and is applied", () =>
     Effect.gen(function* () {
       const thread = yield* setup("named", { accountNamed: true });
@@ -7409,6 +7510,43 @@ it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
       assert.isTrue(first.thread.accountRoute?.pinned);
       assert.equal(first.runs[0]?.providerInstanceId, claudeInstanceId);
       assert.deepEqual(picks(first), []);
+    }),
+  );
+
+  // Last: a failure without a reset time blocks its account for an hour.
+  it.effect("0001 AC-4 a limited thread continues once on another account", () =>
+    Effect.gen(function* () {
+      const thread = yield* setup("failover");
+      const sweep = yield* makeSweep;
+      yield* thread.send();
+      yield* thread.finish(true, true);
+      yield* sweep.run;
+      const moved = yield* thread.orchestrator.getThreadProjection(thread.threadId);
+      const [failed, continued] = moved.runs;
+      assert.equal(moved.runs.length, 2);
+      assert.equal(continued?.providerInstanceId, claudeInstanceId);
+      assert.equal(moved.thread.providerInstanceId, claudeInstanceId);
+      assert.deepEqual(moved.thread.accountRoute, {
+        pinned: false,
+        failoverRunId: failed!.id,
+        failoverTried: [claudeSecondInstanceId],
+      });
+      assert.deepEqual(picks(moved).at(-1), {
+        type: "handoff",
+        instanceId: claudeInstanceId,
+        reason: "usage_limit_failure",
+      });
+      yield* sweep.run;
+      // The second account fails too: the chain has no account left, so the thread waits,
+      // also after both blocks ended.
+      yield* thread.finish(true, true);
+      yield* sweep.run;
+      yield* TestClock.adjust("2 minutes");
+      yield* sweep.run;
+      assert.equal(sweep.attempts.length, 1);
+      // A new message clears the chain.
+      const next = yield* thread.send();
+      assert.isUndefined(next.thread.accountRoute?.failoverTried);
     }),
   );
 });

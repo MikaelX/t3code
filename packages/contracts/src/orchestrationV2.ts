@@ -4311,6 +4311,13 @@ const OrchestrationV2InternalCommand = Schema.Union([
     ...AccountNamed,
     accountPick: Schema.optional(OrchestrationV2AccountPick),
   })),
+  /** The server could not fail this run over; normal usage-limit recovery takes the thread. */
+  Schema.Struct({
+    type: Schema.Literal("thread.account-failover.refuse"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+  }),
   // The server issues this after checking the value against the run's declared schema.
   Schema.Struct({
     type: Schema.Literal("run.output.submit"),

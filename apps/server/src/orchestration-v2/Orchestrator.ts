@@ -902,6 +902,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "subagent.stop":
     case "run.interrupt":
     case "run.output.submit":
+    case "thread.account-failover.refuse":
     case "queued-message.promote-to-steer":
     case "queued-run.start":
     case "queue.resume":
@@ -2197,6 +2198,61 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     updatedAt: run.now,
   });
 
+  /**
+   * The server's failover command, checked again under the thread lock: the sweep
+   * read its candidate before this. It keeps the account the command names.
+   */
+  const routeFailover = Effect.fn("Orchestrator.routeFailover")(function* (
+    projection: OrchestrationV2ThreadProjection,
+    command: Extract<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }>,
+    failedRunId: RunId,
+  ) {
+    const thread = projection.thread;
+    const route = thread.accountRoute;
+    const tried = route?.failoverTried ?? [];
+    const run = latestExecutedRun(projection.runs);
+    const target = command.modelSelection?.instanceId;
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+    const pool = accountRouterPool({
+      settings,
+      projectId: thread.projectId,
+      threadInstanceId: thread.providerInstanceId,
+      linked: thread.linkOrigin !== undefined,
+    });
+    if (
+      target === undefined ||
+      !pool.includes(target) ||
+      route?.pinned === true ||
+      run?.id !== failedRunId ||
+      run.status !== "failed" ||
+      latestRootProviderFailure(run, projection.turnItems)?.class !== "usage_limit" ||
+      thread.providerInstanceId !== run.providerInstanceId ||
+      target === run.providerInstanceId ||
+      tried.includes(target) ||
+      projection.runs.some(isActiveRun) ||
+      thread.archivedAt !== null ||
+      thread.deletedAt !== null ||
+      thread.settledOverride === "settled" ||
+      projection.runtimeRequests.some((request) => request.status === "pending")
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "This run can no longer be failed over.",
+      });
+    }
+    const accountRoute: OrchestrationV2AppThread["accountRoute"] = {
+      pinned: false,
+      failoverRunId: failedRunId,
+      failoverTried: [...tried, run.providerInstanceId],
+    };
+    return {
+      command,
+      accountRoute,
+      pick: { instanceId: target, reason: "usage_limit_failure" as const },
+    };
+  });
+
   /** What the account router makes of a message: the account, the pin and the recorded reason. */
   const routeDispatch = Effect.fn("Orchestrator.routeDispatch")(function* (
     projection: OrchestrationV2ThreadProjection,
@@ -2210,6 +2266,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       pick: null as OrchestrationV2AccountRoutePick | null,
     };
     if (command.idleCompaction !== undefined) return unchanged;
+    if ("accountFailoverOfRunId" in command && command.accountFailoverOfRunId !== undefined) {
+      return yield* routeFailover(projection, command, command.accountFailoverOfRunId);
+    }
     const userPick = isUserClientCommand(command) ? command.accountPick : undefined;
     const named = "accountNamed" in command && command.accountNamed === true;
     const pinned = pinnedAfter({ pinned: route?.pinned ?? false, pick: userPick, named });
@@ -9132,6 +9191,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.manualContinuationOfRunId,
       command.restartContinuationOfRunId,
       command.usageLimitContinuationOfRunId,
+      "accountFailoverOfRunId" in command ? command.accountFailoverOfRunId : undefined,
       command.steerFollowUpOfRunId,
       command.delegatedCompletion?.parentRunId,
       ...(command.dispatchMode.type === "steer_active" ||
@@ -20249,6 +20309,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "run.output.submit":
         yield* dispatchRunOutputSubmit(command, events);
         break;
+      case "thread.account-failover.refuse": {
+        const thread = yield* projectionStore
+          .getThread(command.threadId)
+          .pipe(mapDispatchError(command));
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "thread.metadata-updated",
+          threadId: command.threadId,
+          occurredAt: yield* DateTime.now,
+          payload: {
+            ...thread,
+            accountRoute: {
+              ...thread.accountRoute,
+              pinned: thread.accountRoute?.pinned ?? false,
+              failoverRunId: command.runId,
+            },
+          },
+        });
+        break;
+      }
       case "checkpoint.rollback":
         yield* dispatchCheckpointRollback(command, events, effects);
         break;

@@ -3,6 +3,10 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import * as Option from "effect/Option";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerSettings as ServerSettingsValue } from "@t3tools/contracts/settings";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -11,7 +15,9 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { routineSpan } from "@t3tools/shared/observability";
-import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import { CommandId } from "@t3tools/contracts/baseSchemas";
+import { deriveAccountBlocks } from "./accountRouter.ts";
+import { failoverCommand, limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
 // Events that can make a thread a candidate or change its command; streaming items cannot.
 const affectsLimitRecovery = (event: OrchestrationV2DomainEvent) =>
@@ -27,7 +33,81 @@ const makeSweep = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const settings = yield* ServerSettings.ServerSettingsService;
+  // Optional: without provider snapshots the account router stays off.
+  const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const due = DueHint.make();
+
+  /**
+   * Continues limited threads on another account. Returns the threads normal
+   * recovery must leave alone, and when a blocked account frees up.
+   */
+  const failover = Effect.fnUntraced(function* (
+    now: DateTime.Utc,
+    preferences: ServerSettingsValue,
+  ) {
+    const handled = new Set<string>();
+    const optedIn = (
+      Object.keys(preferences.providerInstances) as Array<ProviderInstanceId>
+    ).filter((id) => preferences.providerInstances[id]?.useInAccountRouter === true);
+    if (optedIn.length < 2 || Option.isNone(providerRegistry)) {
+      return { handled, wakeAt: Infinity };
+    }
+    const candidates = yield* projections.getAccountFailoverCandidates({ now });
+    if (candidates.length === 0) return { handled, wakeAt: Infinity };
+    const nowMs = DateTime.toEpochMillis(now);
+    const providers = yield* providerRegistry.value.getProviders;
+    const failures = yield* projections.getAccountUsageFailures({ now, instanceIds: optedIn });
+    const blocks = deriveAccountBlocks({ failures, providers, now: nowMs });
+    // One per target and sweep, so the next one sees its updated usage and blocks.
+    const targets = new Set<ProviderInstanceId>();
+    let wakeAt = Infinity;
+    for (const candidate of candidates) {
+      const command = failoverCommand(candidate, {
+        settings: preferences,
+        providers,
+        order: preferences.providerOrder,
+        blocks,
+        now: nowMs,
+      });
+      if (command === null) {
+        // The end of a block can give this thread a target.
+        wakeAt = Math.min(wakeAt, ...blocks.map((block) => block.until));
+        continue;
+      }
+      handled.add(candidate.threadId);
+      const target = command.modelSelection!.instanceId;
+      if (targets.has(target)) continue;
+      targets.add(target);
+      yield* threads.dispatch(command).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("orchestration-v2.account-failover.refused", {
+            threadId: candidate.threadId,
+            cause,
+          }).pipe(
+            // One attempt per run: record it, so normal recovery takes the thread.
+            Effect.andThen(
+              orchestrator.dispatch({
+                type: "thread.account-failover.refuse",
+                commandId: CommandId.make(
+                  `account-failover-refused:${candidate.threadId}:${candidate.runId}`,
+                ),
+                threadId: candidate.threadId,
+                runId: candidate.runId,
+              }),
+            ),
+            Effect.catchCause((refusal) =>
+              Effect.logWarning("orchestration-v2.account-failover.record-failed", {
+                threadId: candidate.threadId,
+                cause: refusal,
+              }),
+            ),
+          ),
+        ),
+      );
+    }
+    return { handled, wakeAt };
+  });
+
   yield* forkParked(
     Stream.runForEach(orchestrator.streamReactorEvents("withTurnItems"), (event) =>
       affectsLimitRecovery(event) ? due.invalidate : Effect.void,
@@ -40,13 +120,15 @@ const makeSweep = Effect.gen(function* () {
     if (yield* due.isIdle(nowMs)) return;
     const readVersion = yield* due.version;
     const preferences = yield* settings.getSettings;
+    const failedOver = yield* failover(now, preferences);
     const candidates = yield* projections.getLimitRecoveryCandidates({
       now,
       autoResume: preferences.autoResumeLimitedThreads,
       snooze: preferences.snoozeLimitedThreads,
     });
-    let acted = false;
+    let acted = failedOver.handled.size > 0;
     for (const thread of candidates) {
+      if (failedOver.handled.has(thread.id)) continue;
       const command = limitRecoveryCommand(
         thread,
         preferences.autoResumeLimitedThreads,
@@ -77,7 +159,7 @@ const makeSweep = Effect.gen(function* () {
     // A sweep that acted, or failed to, re-checks on the next tick.
     if (acted) return;
     const wakeAt = yield* projections.getLimitRecoveryWakeAt(now);
-    yield* due.record(readVersion, wakeAt ?? Infinity, nowMs);
+    yield* due.record(readVersion, Math.min(wakeAt ?? Infinity, failedOver.wakeAt), nowMs);
   });
 });
 

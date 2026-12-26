@@ -1,3 +1,4 @@
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { AccountUsageFailure } from "./accountRouter.ts";
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
 import {
@@ -255,10 +256,11 @@ export type ProjectionRecoveryKind =
 export interface ProjectionAccountFailoverCandidate {
   readonly threadId: ThreadId;
   readonly projectId: ProjectId;
-  /** The run that hit the limit, and the account and model it ran on. */
+  /** The run that hit the limit and the account it ran on. */
   readonly runId: RunId;
   readonly instanceId: ProviderInstanceId;
-  readonly model: string;
+  /** The thread's selection: the continuation runs this model. */
+  readonly modelSelection: ModelSelection;
   readonly failoverTried: ReadonlyArray<ProviderInstanceId>;
 }
 
@@ -7909,11 +7911,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           readonly updated_at: string;
           readonly run_id: string;
           readonly instance_id: string;
-          readonly model: string;
         }>`
           SELECT t.thread_id, t.payload_json, t.updated_at, r.run_id,
-            r.provider_instance_id AS instance_id,
-            json_extract(r.payload_json, '$.modelSelection.model') AS model
+            r.provider_instance_id AS instance_id
           FROM orchestration_v2_projection_threads t
           INNER JOIN orchestration_v2_projection_runs r ON r.run_id = (
             SELECT latest.run_id FROM orchestration_v2_projection_runs latest
@@ -7979,7 +7979,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             projectId: thread.value.projectId,
             runId: RunId.make(row.run_id),
             instanceId: ProviderInstanceId.make(row.instance_id),
-            model: row.model,
+            modelSelection: thread.value.modelSelection,
             failoverTried: thread.value.accountRoute?.failoverTried ?? [],
           });
         }
