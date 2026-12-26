@@ -43,16 +43,23 @@ const driverRank = (driver: string): number => {
   return index === -1 ? BUILT_IN_DRIVER_ORDER.length : index;
 };
 
+/** `providerOrder` first; the instances it does not list follow in the default order. */
 export const orderProviderSnapshots = (
   providers: ReadonlyArray<ServerProvider>,
-): ReadonlyArray<ServerProvider> =>
-  [...providers].toSorted(
+  providerOrder: ReadonlyArray<ProviderInstanceId> = [],
+): ReadonlyArray<ServerProvider> => {
+  const manualRank = new Map(providerOrder.map((instanceId, index) => [instanceId, index]));
+  const rank = (provider: ServerProvider) =>
+    manualRank.get(provider.instanceId) ?? providerOrder.length;
+  return [...providers].toSorted(
     (left, right) =>
+      rank(left) - rank(right) ||
       driverRank(left.driver) - driverRank(right.driver) ||
       left.driver.localeCompare(right.driver) ||
       (left.displayName ?? "").localeCompare(right.displayName ?? "") ||
       left.instanceId.localeCompare(right.instanceId),
   );
+};
 
 export const isCachedProviderCorrelated = (input: {
   readonly cachedProvider: ServerProvider;

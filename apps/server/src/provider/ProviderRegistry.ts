@@ -574,7 +574,18 @@ export const layer = Layer.effect(
       yield* ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator;
     const manifestService = yield* ModelManifest.ModelManifest;
     const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
-    const updateChecksEnabled = (yield* ServerSettings.ServerSettingsService).getSettings.pipe(
+    const serverSettings = yield* ServerSettings.ServerSettingsService;
+    // Subscribed before the first read, so an order saved during boot is not missed.
+    const settingsChanges = yield* serverSettings.subscribeChanges;
+    const providerOrderRef = MutableRef.make<ReadonlyArray<ProviderInstanceId>>(
+      yield* serverSettings.getSettings.pipe(
+        Effect.map((settings) => settings.providerOrder),
+        Effect.orElseSucceed(() => []),
+      ),
+    );
+    const orderProviders = (providers: ReadonlyArray<ServerProvider>) =>
+      orderProviderSnapshots(providers, MutableRef.get(providerOrderRef));
+    const updateChecksEnabled = serverSettings.getSettings.pipe(
       Effect.map((settings) => settings.enableProviderUpdateChecks),
       Effect.orElseSucceed(() => false),
     );
@@ -650,7 +661,7 @@ export const layer = Layer.effect(
       { concurrency: "unbounded" },
     ).pipe(
       Effect.map((providers) =>
-        orderProviderSnapshots(
+        orderProviders(
           providers.filter((provider): provider is ServerProvider => provider !== undefined),
         ),
       ),
@@ -801,7 +812,7 @@ export const layer = Layer.effect(
             );
           }
 
-          const providers = orderProviderSnapshots(
+          const providers = orderProviders(
             [...mergedProviders.values()].map((provider) =>
               classifyCompatibility(provider, manifest),
             ),
@@ -1330,7 +1341,7 @@ export const layer = Layer.effect(
         const [previousProviders, providers] = yield* Ref.modify(
           providersRef,
           (previousProviders) => {
-            const providers = orderProviderSnapshots(
+            const providers = orderProviders(
               previousProviders.filter((provider) =>
                 knownInstanceIds.has(snapshotInstanceKey(provider)),
               ),
@@ -1371,6 +1382,19 @@ export const layer = Layer.effect(
       fallbackProviders.filter((_, index) => !awaitingBootInstances.has(bootInstances[index]!)),
       { publish: false },
     );
+    // A changed order alone rebuilds no instance, so it reorders and republishes here.
+    yield* Stream.runForEach(settingsChanges, (settings) =>
+      Effect.gen(function* () {
+        MutableRef.set(providerOrderRef, settings.providerOrder);
+        const [previous, providers] = yield* Ref.modify(providersRef, (current) => {
+          const providers = orderProviders(current);
+          return [[current, providers] as const, providers];
+        });
+        if (haveProvidersChanged(previous, providers)) {
+          yield* PubSub.publish(changesPubSub, providers);
+        }
+      }),
+    ).pipe(Effect.forkScoped);
     const instanceChanges = yield* instanceRegistry.subscribeChanges;
     yield* syncLiveSources;
     yield* Stream.runForEach(
