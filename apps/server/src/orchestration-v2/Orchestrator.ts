@@ -9296,8 +9296,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       projection = applyToProjection(projection, event);
     }
-    // A failover takes the queued follow-ups along, released behind the continuation. None
-    // was bound by hand: a manual pick pins the thread, and a pinned thread is not failed over.
+    // A failover takes the queued follow-ups along. None was bound by hand: a manual pick pins
+    // the thread, and a pinned thread is not failed over. A usage limit gates the queue without
+    // holding it, so a hold here is someone else's (Stop, a cancelled steer) and stays.
     if ("accountFailoverOfRunId" in command && command.accountFailoverOfRunId !== undefined) {
       const failed = projection.thread.providerInstanceId;
       const target = command.modelSelection!.instanceId;
@@ -9317,7 +9318,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...queued,
             providerInstanceId: target,
             modelSelection: { ...queued.modelSelection, instanceId: target },
-            queueHeld: false,
           },
         });
         projection = applyToProjection(projection, event);
