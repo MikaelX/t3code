@@ -285,6 +285,7 @@ export type ComposerSettings = {
   readonly runtimeMode?: RuntimeMode;
   /** The account choice no send has carried yet. */
   readonly accountPick?: OrchestrationV2AccountPick;
+  readonly threadAccountId?: ProviderInstanceId;
 };
 
 const composerSettingsFamily = Atom.family((_key: string) =>

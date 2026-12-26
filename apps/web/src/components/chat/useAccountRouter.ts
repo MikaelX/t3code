@@ -45,12 +45,14 @@ export function useAccountRouter(input: {
     const draftInstanceId = store.getComposerDraft(target)?.activeProvider ?? null;
     const stale = isStaleDraftAccount({
       previousThreadInstanceId: previous,
+      draftThreadInstanceId: useAccountPickStore.getState().threadAccounts[key],
       threadInstanceId,
       draftInstanceId,
     });
     if (!supported || !stale) return;
     store.dropDraftAccount(target);
     useAccountPickStore.getState().setPick(key, undefined);
+    useAccountPickStore.getState().setThreadAccount(key, null);
   }, [supported, threadId, threadInstanceId, target, key]);
 
   const option =

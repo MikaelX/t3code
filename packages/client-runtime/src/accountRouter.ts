@@ -171,10 +171,13 @@ export function accountPickForDispatch(input: {
 export function isStaleDraftAccount(input: {
   /** The thread's account when this client last looked; null on first sight. */
   readonly previousThreadInstanceId: ProviderInstanceId | null;
+  /** The thread's account when the draft was made; outlasts leaving the thread and reloading. */
+  readonly draftThreadInstanceId?: ProviderInstanceId | null | undefined;
   readonly threadInstanceId: ProviderInstanceId | null;
   readonly draftInstanceId: ProviderInstanceId | null;
 }): boolean {
-  const { previousThreadInstanceId, threadInstanceId, draftInstanceId } = input;
+  const { threadInstanceId, draftInstanceId } = input;
+  const previousThreadInstanceId = input.draftThreadInstanceId ?? input.previousThreadInstanceId;
   return (
     previousThreadInstanceId !== null &&
     threadInstanceId !== null &&

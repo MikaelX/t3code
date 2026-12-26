@@ -251,6 +251,7 @@ export function useComposerSelection(input: ComposerSelectionInput) {
     setStickyComposerModelSelection(nextModelSelection);
     const pickKey = composerTargetKey(composerDraftTarget);
     const picks = useAccountPickStore.getState();
+    picks.setThreadAccount(pickKey, activeThread.providerInstanceId ?? null);
     picks.setPick(
       pickKey,
       nextDraftAccountPick({

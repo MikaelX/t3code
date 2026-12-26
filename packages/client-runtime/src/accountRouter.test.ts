@@ -145,3 +145,13 @@ describe("account router state", () => {
     expect(accountRouteReasonLabel("manual_order", "Work")).toContain("Work");
   });
 });
+
+it("[0001 AC-9] judges a draft by the account it was made on, seen on screen or not", () => {
+  const made = ProviderInstanceId.make("made");
+  const now = ProviderInstanceId.make("now");
+  const input = { previousThreadInstanceId: null, threadInstanceId: now, draftInstanceId: made };
+  expect(isStaleDraftAccount({ ...input, draftThreadInstanceId: made })).toBe(true);
+  expect(isStaleDraftAccount({ ...input, draftThreadInstanceId: now })).toBe(false);
+  // Drafts stored without the field keep the on-screen rule.
+  expect(isStaleDraftAccount(input)).toBe(false);
+});

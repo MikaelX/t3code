@@ -42,8 +42,12 @@ export function selectThreadModel(
   );
   if (draftKey !== threadKey && isQueuedRunEditSaving(threadKey)) return;
   const draft = getComposerDraftSnapshot(draftKey);
+  const threadAccountId = appAtomRegistry.get(
+    environmentThreadShells.threadShellAtom(ref),
+  )?.providerInstanceId;
   updateComposerDraftSettings(draftKey, {
     modelSelection,
+    ...(threadAccountId ? { threadAccountId } : {}),
     accountPick: nextDraftAccountPick({
       pickedInstanceId: modelSelection.instanceId,
       shownInstanceId:
