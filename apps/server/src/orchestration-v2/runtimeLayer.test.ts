@@ -8128,6 +8128,21 @@ it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
         assert.equal(attempts(), 1);
       }),
   );
+
+  it.effect("0001 AC-6 a named selection of the current account pins the thread", () =>
+    Effect.gen(function* () {
+      const thread = yield* setup("configure");
+      yield* thread.orchestrator.dispatch({
+        type: "thread.model-selection.set",
+        commandId: CommandId.make("router:configure"),
+        threadId: thread.threadId,
+        modelSelection: claudeSelection(claudeInstanceId),
+        accountNamed: true,
+      });
+      const projection = yield* thread.orchestrator.getThreadProjection(thread.threadId);
+      assert.isTrue(projection.thread.accountRoute?.pinned);
+    }),
+  );
 });
 
 const layerRouterSharedHomeTest = layerRouterTestWith(

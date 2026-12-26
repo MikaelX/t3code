@@ -4308,6 +4308,14 @@ const OrchestrationV2InternalCommand = Schema.Union([
     ...AccountNamed,
   })),
   OrchestrationV2ProviderSwitchCommand.mapFields((fields) => ({ ...fields, ...AccountNamed })),
+  // The same account named again, such as by `t3_thread_configure`.
+  Schema.Struct({
+    type: Schema.Literal("thread.model-selection.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    modelSelection: ModelSelection,
+    ...AccountNamed,
+  }),
   // For the launch: the new thread is pinned, and its first message carries both.
   OrchestrationV2ThreadCreateCommand.mapFields((fields) => ({
     ...fields,

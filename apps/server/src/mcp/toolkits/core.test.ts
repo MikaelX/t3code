@@ -761,7 +761,11 @@ it.effect("only a full-access client may change a thread's own agent mode", () =
   );
 });
 
-it.effect("0001 AC-6 an account named through t3_thread_configure is marked as named", () => {
+it.effect.each([
+  { instanceId: "claude_second", type: "provider.switch" },
+  // The shell's own account: not a switch, but still named.
+  { instanceId: "codex", type: "thread.model-selection.set" },
+])("0001 AC-6 an account named through t3_thread_configure is marked as named: $type", (row) => {
   const agentThreadId = ThreadId.make("agent-thread");
   const switches: Array<unknown> = [];
   return Effect.gen(function* () {
@@ -771,7 +775,7 @@ it.effect("0001 AC-6 an account named through t3_thread_configure is marked as n
         name: "t3_thread_configure",
         arguments: {
           threadId: agentThreadId,
-          modelSelection: { instanceId: "claude_second", model: "claude-fable-5-2" },
+          modelSelection: { instanceId: row.instanceId, model: "claude-fable-5-2" },
         },
       })
       .pipe(
@@ -782,7 +786,7 @@ it.effect("0001 AC-6 an account named through t3_thread_configure is marked as n
         Effect.provideService(McpSchema.McpServerClient, client),
       );
     expect(result.isError).toBe(false);
-    expect(switches).toMatchObject([{ type: "provider.switch", accountNamed: true }]);
+    expect(switches).toMatchObject([{ type: row.type, accountNamed: true }]);
   }).pipe(
     Effect.provide(
       layerThreadServer({
