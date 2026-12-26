@@ -1,3 +1,4 @@
+import { pinsShownAccount } from "@t3tools/client-runtime/account-router";
 import { resolveAccountAuto } from "@t3tools/client-runtime/account-router-rows";
 import {
   getPromptControlledTraits,
@@ -297,7 +298,7 @@ type ThreadSettingsSessionProps = {
   readonly prompt: string;
   readonly onPromptChange: (prompt: string) => void;
   readonly reportedModelSelection?: ModelSelection | null;
-  readonly onSelectModel: (option: ModelOption) => void;
+  readonly onSelectModel: (option: ModelOption, pinAccount?: boolean) => void;
   /** The account router's "Auto" entry; absent where it is not offered. */
   readonly accountAuto?: { readonly selected: boolean; readonly onSelect: () => void } | null;
   readonly onClose: () => void;
@@ -418,6 +419,8 @@ function ThreadSettingsSessionProvider(
     ),
   );
   const [railChoice, setRailChoice] = useState<string>();
+  // Only a tap on the rail; `railChoice` is also set to hold the rail still.
+  const [tappedRail, setTappedRail] = useState<string>();
   const rail =
     railChoice === FAVORITES_SECTION_KEY ||
     (railChoice !== undefined && providerGroups.some((group) => group.providerKey === railChoice))
@@ -549,9 +552,16 @@ function ThreadSettingsSessionProvider(
   };
 
   const pressModel = (option: ModelOption) => {
+    const pinAccount = pinsShownAccount({
+      autoSelected: props.accountAuto?.selected === true,
+      tappedRail,
+      instanceId: option.selection.instanceId,
+      searching: searchQuery.trim().length > 0,
+    });
     const selection = pendingModelAfterPress({
       pressed: option,
-      pressedIsApplied: isApplied(option),
+      // Pressing the applied model still pins its account.
+      pressedIsApplied: isApplied(option) && !pinAccount,
       restoreSelection: props.restoreSelection,
     });
     if (selection && !canCommitPendingModel(selection, props.providerGroups)) {
@@ -563,7 +573,7 @@ function ThreadSettingsSessionProvider(
     }
     void Haptics.selectionAsync();
     if (selection) {
-      props.onSelectModel(selection);
+      props.onSelectModel(selection, pinAccount);
       const mode = compatibleRuntimeModeForChoices(
         props.runtimeMode,
         runtimeModeChoicesForSupportedModes(selection.supportedRuntimeModes),
@@ -602,7 +612,10 @@ function ThreadSettingsSessionProvider(
     pressModel,
     accountAuto: props.accountAuto,
     rail,
-    selectRail: setRailChoice,
+    selectRail: (next: string) => {
+      setTappedRail(next);
+      setRailChoice(next);
+    },
     setSearchQuery,
     toggleProvider,
     toggleFavorite,
@@ -1345,12 +1358,12 @@ export function ExistingThreadSettingsRouteScreen({
     lockedProviderInstanceId,
     selectedThread.projectId,
   );
-  const updateModelSelection = (selection: ModelSelection) =>
-    selectThreadModel(route.params, selection, m);
-  const selectModelOption = (option: ModelOption) => {
+  const updateModelSelection = (selection: ModelSelection, pinAccount?: boolean) =>
+    selectThreadModel(route.params, selection, m, { pinAccount });
+  const selectModelOption = (option: ModelOption, pinAccount?: boolean) => {
     const selection = withStoredThreadModelOptions(option, selectedThread.modelSelection);
     rememberModelOptions(selection);
-    updateModelSelection(selection);
+    updateModelSelection(selection, pinAccount);
   };
   const auto = resolveAccountAuto(serverConfig, modelOptions, {
     projectId: selectedThread.projectId,
@@ -1421,7 +1434,9 @@ export function NewTaskThreadSettingsRouteScreen() {
       selectedModel={flow.selectedModel}
       prompt={flow.prompt}
       onPromptChange={flow.setPrompt}
-      onSelectModel={(option) => flow.setSelectedModelKey(option.key, option.selection.options)}
+      onSelectModel={(option, pinAccount) =>
+        flow.setSelectedModelKey(option.key, option.selection.options, pinAccount)
+      }
       accountAuto={
         auto && draftKey !== null
           ? {

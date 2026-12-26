@@ -18,7 +18,9 @@ const instanceId = ProviderInstanceId.make("codex");
 function Picker({
   keybindings = [],
   effortColumn,
+  onPin,
 }: {
+  onPin?: (pinned: boolean) => void;
   keybindings?: ResolvedKeybindingsConfig;
   effortColumn?: ReactNode;
 }) {
@@ -60,7 +62,10 @@ function Picker({
           ])
         }
         triggerAriaLabel="Choose model"
-        onInstanceModelChange={(_, selected) => setModel(selected)}
+        onInstanceModelChange={(_, selected, options) => {
+          setModel(selected);
+          onPin?.(options?.pinAccount === true);
+        }}
       />
     </>
   );
@@ -191,5 +196,26 @@ it.each([{ width: 1200 }, { width: 420 }])(
       expect(columns.left - popup.getBoundingClientRect().left).toBeLessThan(4);
       expect(row.height).toBeLessThan(48);
     });
+  },
+);
+
+it.each([
+  { viaRail: true, model: /Target model/, pinned: true },
+  { viaRail: true, model: /Original model/, pinned: true },
+  { viaRail: false, model: /Target model/, pinned: false },
+])(
+  "[0001 AC-9] pins the shown account only through its rail entry (rail $viaRail, $model)",
+  async ({ viaRail, model, pinned }) => {
+    const onPin = vi.fn();
+    await using _screen = await render(
+      <AccountAutoContext value={{ selected: true, onSelect: () => undefined }}>
+        <Picker onPin={onPin} />
+      </AccountAutoContext>,
+    );
+    await page.getByRole("button", { name: "Choose model" }).click();
+    await expect.element(page.getByPlaceholder("Search models...")).toBeVisible();
+    if (viaRail) await page.getByRole("button", { name: /^Codex/ }).click();
+    await page.getByRole("option", { name: model }).click();
+    expect(onPin).toHaveBeenLastCalledWith(pinned);
   },
 );

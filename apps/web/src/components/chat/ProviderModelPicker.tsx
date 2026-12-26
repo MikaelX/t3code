@@ -128,7 +128,11 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   /** Shows a + under the provider rail; the picker closes before this runs. */
   onAddProvider?: () => void;
   getModelDisabledReason?: (instanceId: ProviderInstanceId, model: string) => string | null;
-  onInstanceModelChange: (instanceId: ProviderInstanceId, model: string) => void;
+  onInstanceModelChange: (
+    instanceId: ProviderInstanceId,
+    model: string,
+    options?: { readonly pinAccount: true },
+  ) => void;
   /** Shown after the model name inside the same trigger, such as the effort level. */
   triggerSuffix?: ReactNode;
   /** Names the suffix for the tooltip and screen readers. */
@@ -241,9 +245,14 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       ?.click();
   };
 
-  const handleInstanceModelChange = (instanceId: ProviderInstanceId, model: string) => {
+  const handleInstanceModelChange = (
+    instanceId: ProviderInstanceId,
+    model: string,
+    options?: { readonly pinAccount: true },
+  ) => {
     if (props.disabled) return;
-    props.onInstanceModelChange(instanceId, model);
+    if (options && accountAuto?.selected) props.onInstanceModelChange(instanceId, model, options);
+    else props.onInstanceModelChange(instanceId, model);
     if (!docked) {
       setIsMenuOpen(false);
       return;

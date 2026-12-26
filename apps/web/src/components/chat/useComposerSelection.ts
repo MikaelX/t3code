@@ -138,7 +138,7 @@ export function useComposerSelection(input: ComposerSelectionInput) {
   const onProviderModelSelect = (
     instanceId: ProviderInstanceId,
     model: string,
-    options?: { focusComposer?: boolean },
+    options?: { focusComposer?: boolean; pinAccount?: boolean },
   ) => {
     if (!activeThread) return;
     cancelHeldComposerSend(composerTargetKey(composerDraftTarget));
@@ -258,6 +258,7 @@ export function useComposerSelection(input: ComposerSelectionInput) {
         pickedInstanceId: instanceId,
         shownInstanceId,
         previous: picks.picks[pickKey],
+        pinAccount: options?.pinAccount,
       }),
     );
     if (!isLocalDraftThread) applyThreadModelPick(composerDraftTarget);

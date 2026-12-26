@@ -1,3 +1,4 @@
+import { pinsShownAccount } from "@t3tools/client-runtime/account-router";
 import { T, useGT, useLocale, useMessages, plural, part } from "gt-react";
 import { useLegendListRef } from "~/hooks/useLegendListRef";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -365,7 +366,11 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   onRequestClose?: () => void;
   onOpenProviderSetup?: (instanceId: ProviderInstanceId) => void;
   getModelDisabledReason?: (instanceId: ProviderInstanceId, model: string) => string | null;
-  onInstanceModelChange: (instanceId: ProviderInstanceId, model: string) => void;
+  onInstanceModelChange: (
+    instanceId: ProviderInstanceId,
+    model: string,
+    options?: { readonly pinAccount: true },
+  ) => void;
   /** The owning popup moves focus here when it opens (its `initialFocus`). */
   searchInputRef: RefObject<HTMLInputElement | null>;
   /** Sits beside an effort column: fills the shared row, and stacks above it on narrow screens. */
@@ -502,7 +507,10 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     searchInputRef.current?.focus({ preventScroll: true });
   };
 
+  // The rail entry the user clicked, as opposed to the one the picker opened on.
+  const tappedRailRef = useRef<ProviderInstanceId | "favorites">(null);
   const handleSelectInstance = (instanceId: ProviderInstanceId | "favorites") => {
+    tappedRailRef.current = instanceId;
     setSelectedInstanceId(instanceId);
     // Focusing the search on touch raises the on-screen keyboard on every provider tap.
     if (view.matchMedia("(pointer: coarse)").matches) return;
@@ -551,6 +559,16 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     if (!resolvedModel) return null;
     if (additive && onToggleModel) {
       onToggleModel(instanceId, resolvedModel);
+    } else if (
+      pinsShownAccount({
+        autoSelected: true,
+        tappedRail: tappedRailRef.current,
+        instanceId,
+        searching: isSearching,
+      })
+    ) {
+      // The caller knows whether "Auto" is selected.
+      onInstanceModelChange(instanceId, resolvedModel, { pinAccount: true });
     } else {
       onInstanceModelChange(instanceId, resolvedModel);
     }
