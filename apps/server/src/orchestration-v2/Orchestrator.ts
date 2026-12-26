@@ -5383,10 +5383,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ],
       ...(pinnedAfter({
         pinned: false,
-        pick:
-          isUserClientCommand(command)
-            ? (command as { readonly accountPick?: OrchestrationV2AccountPick }).accountPick
-            : undefined,
+        pick: isUserClientCommand(command)
+          ? (command as { readonly accountPick?: OrchestrationV2AccountPick }).accountPick
+          : undefined,
         named: "accountNamed" in command && command.accountNamed === true,
       })
         ? { accountRoute: { pinned: true } }
