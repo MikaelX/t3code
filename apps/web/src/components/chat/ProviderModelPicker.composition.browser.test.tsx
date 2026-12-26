@@ -9,6 +9,7 @@ import { OwnerWindowContext } from "../../lib/ownerWindow";
 import { act, render } from "../../../test/render";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { PortalContainerContext } from "../ui/portal-container";
+import { AccountAutoContext } from "./accountAuto";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 
 const instanceId = ProviderInstanceId.make("codex");
@@ -138,4 +139,24 @@ it("locks background scroll on the owning pop-out window instead of the main win
   );
   expect(wheel(popout.document.body)).toBe(false);
   expect(popout.document.body.style.overflow).toBe("");
+});
+
+it("[0001 AC-9] offers Auto where the thread has an account router", async () => {
+  const onSelect = vi.fn();
+  await using _screen = await render(
+    <AccountAutoContext value={{ selected: false, onSelect }}>
+      <Picker />
+    </AccountAutoContext>,
+  );
+  await page.getByRole("button", { name: "Choose model" }).click();
+  await page.getByRole("button", { name: /^Auto/ }).click();
+  expect(onSelect).toHaveBeenCalledOnce();
+  await expect.element(page.getByPlaceholder("Search models...")).not.toBeInTheDocument();
+});
+
+it("has no Auto entry without an account router", async () => {
+  await using _screen = await render(<Picker />);
+  await page.getByRole("button", { name: "Choose model" }).click();
+  await expect.element(page.getByPlaceholder("Search models...")).toBeVisible();
+  expect(page.getByRole("button", { name: /^Auto/ }).query()).toBeNull();
 });

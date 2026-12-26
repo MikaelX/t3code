@@ -1,3 +1,5 @@
+import { accountRouteReasonLabel } from "@t3tools/client-runtime/account-router";
+import type { OrchestrationV2AccountRoutePick } from "@t3tools/contracts/orchestrationV2";
 import { T, Var, msg, useGT, useMessages, type Msg } from "gt-react";
 import { textDirection } from "~/textDirection";
 import { runStopReasonLabel } from "@t3tools/client-runtime/contract-labels";
@@ -145,6 +147,7 @@ export function V2LifecycleRow(props: {
         environmentId={props.environmentId}
         endpoints={resolveHandoffEndpoints(item, props.runs)}
         failed={item.status === "failed"}
+        {...(item.accountRoutePick ? { accountRoutePick: item.accountRoutePick } : {})}
       />
     );
   }
@@ -808,6 +811,7 @@ function EnvironmentHandoffRow({
   readonly environmentId: EnvironmentId;
   readonly endpoints: HandoffEndpoints;
   readonly failed: boolean;
+  readonly accountRoutePick?: OrchestrationV2AccountRoutePick;
 }) {
   const providers = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
   return <HandoffRow {...props} environmentId={environmentId} providers={providers} />;
@@ -856,8 +860,10 @@ export function HandoffRow(props: {
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly pending?: boolean;
   readonly failed?: boolean;
+  readonly accountRoutePick?: OrchestrationV2AccountRoutePick;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const { from: fromEndpoints, to } = props.endpoints;
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId));
   const derived = deriveProviderInstanceEntries(props.providers);
@@ -893,6 +899,16 @@ export function HandoffRow(props: {
             ) : null}
             <HandoffEndpoint entries={entries} instanceId={to.instanceId} model={to.model} />
           </span>
+          {props.accountRoutePick ? (
+            <span className="w-full text-center">
+              {accountRouteReasonLabel(
+                props.accountRoutePick.reason,
+                entries.find((entry) => entry.instanceId === props.accountRoutePick?.instanceId)
+                  ?.displayName ?? props.accountRoutePick.instanceId,
+                m,
+              )}
+            </span>
+          ) : null}
         </span>
       }
     />
