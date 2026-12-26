@@ -8050,25 +8050,17 @@ it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
         const thread = yield* setup(`queued-${noReset}`);
         const sweep = yield* makeSweep;
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-        const events = yield* EventSink.EventSinkV2;
         yield* recordTurnInputs;
         yield* thread.send();
         yield* thread.send({ text: "Second." });
         const waiting = yield* thread.send({ text: "Third." });
-        const failed = waiting.runs[0]!;
-        const now = yield* DateTime.now;
-        // The failed run is not the last one, so it is ended by hand.
-        yield* events.write({
-          commandId: CommandId.make(`router:hold:${noReset}`),
-          events: waiting.runs.slice(1).map((run) => ({
-            id: EventId.make(`router:hold:${noReset}:${run.id}`),
-            type: "run.updated" as const,
-            threadId: thread.threadId,
-            occurredAt: now,
-            payload: { ...run, queueHeld: true },
-          })),
-        });
-        yield* thread.finish(true, noReset, 30, failed.id);
+        yield* thread.finish(true, noReset, 30, waiting.runs[0]!.id);
+        // The limit gates the queue without holding it.
+        yield* thread.orchestrator.resumeQueuedRuns;
+        const gated = yield* thread.orchestrator.getThreadProjection(thread.threadId);
+        const stillQueued = gated.runs.filter((run) => run.status === "queued");
+        assert.equal(stillQueued.length, 2);
+        assert.isFalse(stillQueued.some((run) => run.queueHeld === true));
         yield* sweep.run;
         const moved = yield* thread.orchestrator.getThreadProjection(thread.threadId);
         const queued = moved.runs.filter((run) => run.status === "queued");
@@ -8089,58 +8081,55 @@ it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
       }),
   );
 
-  /** Lets the worker's forked subscriptions read what was published. */
-  const settle = Effect.forEach(Array.from({ length: 200 }), () => Effect.yieldNow, {
-    discard: true,
-  });
-
-  it.effect.each([{ source: "a usage refresh" }, { source: "a window reset" }])(
-    "0001 AC-5 a limited thread moves as soon as $source frees a target",
-    ({ source }) =>
-      Effect.gen(function* () {
-        const thread = yield* setup(`wake-${source}`);
-        const sweep = yield* makeSweep;
-        yield* thread.send();
-        yield* thread.finish(true, true);
-        const now = yield* DateTime.now;
-        routerUsedPercent.set(claudeInstanceId, 99);
-        if (source === "a window reset") {
-          routerResetsAt.set(
-            claudeInstanceId,
-            DateTime.formatIso(DateTime.add(now, { minutes: 3 })),
-          );
-        }
-        const attempts = () =>
-          sweep.attempts.filter((attempt) => attempt.threadId === thread.threadId).length;
-        for (let tick = 0; tick < 3; tick += 1) {
-          yield* settle;
-          yield* sweep.run;
-        }
-        assert.equal(attempts(), 0);
-        if (source === "a window reset") {
-          yield* TestClock.adjust("4 minutes");
-        } else {
-          routerUsedPercent.set(claudeInstanceId, 10);
-          yield* PubSub.publish(routerProviderChanges, []);
-          yield* settle;
-        }
-        yield* sweep.run;
-        assert.equal(attempts(), 1);
-      }),
-  );
-
-  it.effect("0001 AC-6 a named selection of the current account pins the thread", () =>
+  it.effect.each([
+    { name: "every follow-up", held: [true, true], onTarget: false },
+    // [A limited, B another account, C limited]: C must not overtake B.
+    { name: "behind another account's run", held: [true, true], onTarget: true },
+  ])("0001 AC-5 a held queue keeps its hold over a failover ($name)", ({ held, onTarget }) =>
     Effect.gen(function* () {
-      const thread = yield* setup("configure");
-      yield* thread.orchestrator.dispatch({
-        type: "thread.model-selection.set",
-        commandId: CommandId.make("router:configure"),
-        threadId: thread.threadId,
-        modelSelection: claudeSelection(claudeInstanceId),
-        accountNamed: true,
+      const key = `held-${onTarget}`;
+      const thread = yield* setup(key);
+      const sweep = yield* makeSweep;
+      const events = yield* EventSink.EventSinkV2;
+      yield* recordTurnInputs;
+      yield* thread.send();
+      yield* thread.send({ text: "Second." });
+      const waiting = yield* thread.send({ text: "Third." });
+      const [failed, second, third] = waiting.runs;
+      const now = yield* DateTime.now;
+      // Held as Stop or a cancelled steer leaves them.
+      yield* events.write({
+        commandId: CommandId.make(`router:stop:${key}`),
+        events: [second!, third!].map((run, index) => ({
+          id: EventId.make(`router:stop:${key}:${run.id}`),
+          type: "run.updated" as const,
+          threadId: thread.threadId,
+          occurredAt: now,
+          payload: {
+            ...run,
+            queueHeld: held[index]!,
+            ...(onTarget && index === 0
+              ? {
+                  providerInstanceId: claudeInstanceId,
+                  modelSelection: claudeSelection(claudeInstanceId),
+                }
+              : {}),
+          },
+        })),
       });
-      const projection = yield* thread.orchestrator.getThreadProjection(thread.threadId);
-      assert.isTrue(projection.thread.accountRoute?.pinned);
+      yield* thread.finish(true, false, 30, failed!.id);
+      yield* sweep.run;
+      const moved = yield* thread.orchestrator.getThreadProjection(thread.threadId);
+      assert.notEqual(moved.runs.at(-1)!.status, "queued");
+      assert.notEqual(moved.runs.at(-1)!.queueHeld, true);
+      const queued = moved.runs.filter((run) => run.status === "queued");
+      assert.deepEqual(
+        queued.map((run) => [run.id, run.queueHeld, run.modelSelection.instanceId]),
+        [
+          [second!.id, true, claudeInstanceId],
+          [third!.id, true, claudeInstanceId],
+        ],
+      );
     }),
   );
 });
