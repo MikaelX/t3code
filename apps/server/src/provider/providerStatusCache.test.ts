@@ -2,12 +2,13 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   defaultInstanceIdForDriver,
   ProviderDriverKind,
+  ProviderInstanceId,
 } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import { assert, it } from "@effect/vitest";
 
-import { hydrateCachedProvider } from "./providerStatusCache.ts";
+import { hydrateCachedProvider, orderProviderSnapshots } from "./providerStatusCache.ts";
 
 const emptyCapabilities = createModelCapabilities({ optionDescriptors: [] });
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
@@ -31,6 +32,22 @@ const makeProvider = (
 });
 
 it.layer(NodeServices.layer)("providerStatusCache", (it) => {
+  it("[0001 AC-8] puts providerOrder first and keeps the default order for the rest", () => {
+    const claude = ProviderDriverKind.make("claudeAgent");
+    const providers = ["a", "b", "c"].map((name) =>
+      makeProvider(claude, { instanceId: ProviderInstanceId.make(name) }),
+    );
+    const codex = makeProvider(CODEX_DRIVER);
+    const ids = (order: ReadonlyArray<string>) =>
+      orderProviderSnapshots(
+        [...providers, codex],
+        order.map((name) => ProviderInstanceId.make(name)),
+      ).map((provider) => provider.instanceId);
+
+    assert.deepStrictEqual(ids([]), ["codex", "a", "b", "c"]);
+    assert.deepStrictEqual(ids(["c", "gone", "a"]), ["c", "a", "codex", "b"]);
+  });
+
   it("hydrates cached provider status while preserving current settings-derived models", () => {
     const cachedCodex = makeProvider(CODEX_DRIVER, {
       checkedAt: "2026-04-10T12:00:00.000Z",
