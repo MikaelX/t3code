@@ -22,9 +22,40 @@ CLAUDE_CONFIG_DIR=~/.claude_personal claude auth login
 
 Add a second Claude instance with **Add provider** in **Settings → Providers**, pointing **Config folder** to `~/.claude_personal` (leave empty for the default directory). Always use `CLAUDE_CONFIG_DIR` rather than `HOME` so system keychain paths stay intact.
 
-- Existing threads can only switch between Claude instances sharing the same config directory.
+- Instances that share a config directory resume the same conversation. Moving a thread to another directory carries over [a selection of its history](./portable-handoffs.md).
 - Put API keys and endpoint overrides in **Environment variables** (not **Launch arguments**).
 - Paths in `--settings` and `--append-system-prompt-file` expand `~` to the server's home directory; other relative paths resolve from the thread's workspace.
+
+## Account router
+
+The account router picks which Claude account a thread uses, and moves the thread when that account cannot work.
+
+Turn on **Use in account router** for each account in **Settings → Providers**. The router works on a thread when its account and at least one other are on, and both are enabled for the project.
+
+### How an account is chosen
+
+An account qualifies if it is signed in, offers the thread's model, has **more than 2%** of its weekly limit left, and has not used up its 5-hour limit.
+
+- Among those, the account whose weekly limit resets soonest wins.
+- Accounts without recent usage data come after the others, in your provider order from **Settings → Providers**. Allow [usage access](./usage.md#understand-your-usage), or the order alone decides.
+- A thread stays on its account while that account qualifies. It never moves in the middle of a turn.
+- If a turn fails on a usage limit, the router continues the thread on another account, without waiting for the reset.
+
+The thread shows which account was chosen and why.
+
+### Auto or your own pick
+
+**Auto** in the model picker leaves the choice to the router. Picking an account yourself keeps the thread on it, even at its limit, until you choose **Auto** again. Naming an account in a scheduled task, a delegation, or an MCP call does the same.
+
+### What a switch keeps and loses
+
+Model and options stay. Between accounts with separate config directories, the new account gets [a selection of the conversation history](./portable-handoffs.md): long histories are shortened, and tool state, reasoning, and attachments are not copied.
+
+Background commands keep running, but no agent acts on their results any more. A dev server or detached command can be stopped by the switch.
+
+### When no account has quota
+
+The thread keeps its account and waits for the limit to reset, as it would without the router.
 
 ## Compact long conversations
 
