@@ -153,10 +153,27 @@ export function nextDraftAccountPick(input: {
   readonly pickedInstanceId: ProviderInstanceId;
   readonly shownInstanceId: ProviderInstanceId | null;
   readonly previous?: OrchestrationV2AccountPick | null | undefined;
+  /** See {@link pinsShownAccount}. */
+  readonly pinAccount?: boolean | undefined;
 }): OrchestrationV2AccountPick | undefined {
-  return input.pickedInstanceId === input.shownInstanceId
+  return input.pickedInstanceId === input.shownInstanceId && !input.pinAccount
     ? (input.previous ?? undefined)
     : "manual";
+}
+
+/**
+ * Whether a model pick also pins its account while "Auto" is selected: the user tapped that
+ * account's own rail entry in this picker. Favourites, search and the account the picker
+ * opened on change the model only.
+ */
+export function pinsShownAccount(input: {
+  readonly autoSelected: boolean;
+  /** The rail entry the user tapped since the picker opened. */
+  readonly tappedRail: string | null | undefined;
+  readonly instanceId: ProviderInstanceId;
+  readonly searching: boolean;
+}): boolean {
+  return input.autoSelected && !input.searching && input.tappedRail === input.instanceId;
 }
 
 /** The `accountPick` for `message.dispatch`, `provider.switch` or a thread launch. */

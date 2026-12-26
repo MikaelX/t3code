@@ -11,6 +11,7 @@ import {
   heldProviderOrder,
   isAccountRouterActive,
   isStaleDraftAccount,
+  pinsShownAccount,
   moveProviderInOrder,
   nextDraftAccountPick,
   orderByProviderOrder,
@@ -154,4 +155,17 @@ it("[0001 AC-9] judges a draft by the account it was made on, seen on screen or 
   expect(isStaleDraftAccount({ ...input, draftThreadInstanceId: now })).toBe(false);
   // Drafts stored without the field keep the on-screen rule.
   expect(isStaleDraftAccount(input)).toBe(false);
+});
+
+it("[0001 AC-9] pins the shown account when its own rail entry was used", () => {
+  const work = ProviderInstanceId.make("work");
+  const tap = { autoSelected: true, tappedRail: "work", instanceId: work, searching: false };
+  expect(pinsShownAccount(tap)).toBe(true);
+  expect(pinsShownAccount({ ...tap, tappedRail: undefined })).toBe(false);
+  expect(pinsShownAccount({ ...tap, tappedRail: "favorites" })).toBe(false);
+  expect(pinsShownAccount({ ...tap, searching: true })).toBe(false);
+  expect(pinsShownAccount({ ...tap, autoSelected: false })).toBe(false);
+  const same = { pickedInstanceId: work, shownInstanceId: work };
+  expect(nextDraftAccountPick({ ...same, pinAccount: true })).toBe("manual");
+  expect(nextDraftAccountPick(same)).toBeUndefined();
 });

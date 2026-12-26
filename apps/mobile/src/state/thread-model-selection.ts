@@ -31,6 +31,7 @@ export function selectThreadModel(
   },
   value: ModelSelection,
   m: M,
+  options?: { readonly pinAccount?: boolean | undefined },
 ): void {
   const threadKey = scopedThreadKey(ref.environmentId, ref.threadId);
   // Its own object, so an older reply for an equal pick cannot release this one.
@@ -56,6 +57,7 @@ export function selectThreadModel(
           appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref))?.modelSelection
         )?.instanceId ?? null,
       previous: draft.accountPick,
+      pinAccount: options?.pinAccount,
     }),
   });
   if (draftKey !== threadKey) return;

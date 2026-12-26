@@ -1,3 +1,4 @@
+import { pinsShownAccount } from "@t3tools/client-runtime/account-router";
 import { resolveAccountAuto } from "@t3tools/client-runtime/account-router-rows";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
@@ -823,7 +824,7 @@ function ModelPickerContent() {
     setRuntimeMode: () => {},
   });
   useLayoutEffect(() => {
-    const applySelection = (next: ModelSelection, accountPick?: "auto") => {
+    const applySelection = (next: ModelSelection, accountPick?: "auto" | "manual") => {
       if (target === null) return;
       if (isDraftTarget(target)) {
         appAtomRegistry.set(targetAtom, { ...target, selection: next });
@@ -850,8 +851,20 @@ function ModelPickerContent() {
       selectModel: (key) => {
         const option = options.find((candidate) => candidate.key === key);
         if (!option || target === null) return;
+        // The rail atom is reset on open, so a value here is a tap.
+        const pin = pinsShownAccount({
+          autoSelected: !isDraftTarget(target) && threadPicks.accountAuto?.selected === true,
+          tappedRail: appAtomRegistry.get(railAtom),
+          instanceId: option.selection.instanceId,
+          searching: appAtomRegistry.get(queryAtom).trim().length > 0,
+        });
         if (key !== current?.key) {
-          applySelection(isDraftTarget(target) ? option.selection : restoreOptions(option));
+          applySelection(
+            isDraftTarget(target) ? option.selection : restoreOptions(option),
+            pin ? "manual" : undefined,
+          );
+        } else if (pin && selection) {
+          applySelection(selection, "manual");
         }
         uikit().dismissSheet();
       },
