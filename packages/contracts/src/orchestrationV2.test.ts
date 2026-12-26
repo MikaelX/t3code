@@ -17,6 +17,10 @@ import {
 import { ThreadTurnRepositoryDiff } from "./checkpointDiff.ts";
 import {
   latestProviderTurnForAttempt,
+  OrchestrationV2AppThread,
+  OrchestrationV2Command,
+  OrchestrationV2ThreadLaunchInput,
+  OrchestrationV2ThreadShell,
   repositoryRewindCheckpoint,
   OrchestrationV2CheckpointScopeJson,
   OrchestrationV2ProviderCapabilities,
@@ -807,5 +811,98 @@ describe("checkpoint scope and turn diff repository paths", () => {
     expect(() => decodeScopeJson({ ...scope, cwd: " ", repositoryPath: "/tmp/repo" })).toThrow();
     expect(() => decodeScopeJson({ ...scope, cwd: "/tmp/repo", repositoryPath: "\t" })).toThrow();
     expect(() => decodeRepoDiff({ ...repoDiff, repositoryPath: " " })).toThrow();
+  });
+});
+
+const decodeAccountCommand = Schema.decodeUnknownSync(OrchestrationV2Command);
+const decodeAccountLaunch = Schema.decodeSync(OrchestrationV2ThreadLaunchInput);
+
+describe("0001 AC-6 account router commands", () => {
+  const dispatch = {
+    type: "message.dispatch",
+    createdBy: "user",
+    creationSource: "web",
+    commandId: "command-1",
+    threadId: "thread-1",
+    messageId: "message-1",
+    text: "hello",
+    attachments: [],
+    dispatchMode: { type: "start_immediately" },
+  };
+
+  it("carries accountPick on dispatch, provider.switch and launch", () => {
+    expect(decodeAccountCommand({ ...dispatch, accountPick: "manual" })).toMatchObject({
+      accountPick: "manual",
+    });
+    expect(
+      decodeAccountCommand({
+        type: "provider.switch",
+        commandId: "command-2",
+        threadId: "thread-1",
+        modelSelection: { instanceId: "claude_a", model: "claude-opus-5-6" },
+        accountPick: "auto",
+      }),
+    ).toMatchObject({ accountPick: "auto" });
+    expect(
+      decodeAccountLaunch({
+        commandId: "command-3",
+        projectId: "project-1",
+        title: "Title",
+        modelSelection: { instanceId: "claude_a", model: "claude-opus-5-6" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        workspaceStrategy: { type: "root" },
+        accountPick: "manual",
+      }).accountPick,
+    ).toBe("manual");
+  });
+
+  it("drops the server-only failover and named-account fields from a client command", () => {
+    const decoded = decodeAccountCommand({
+      ...dispatch,
+      accountFailoverOfRunId: "run-1",
+      accountNamed: true,
+    });
+    expect(decoded).not.toHaveProperty("accountFailoverOfRunId");
+    expect(decoded).not.toHaveProperty("accountNamed");
+  });
+});
+
+const decodeAccountItem = Schema.decodeUnknownSync(OrchestrationV2TurnItemJson);
+
+describe("0001 AC-11 account route state", () => {
+  const notice = {
+    id: "item-1",
+    threadId: "thread-1",
+    runId: null,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "completed",
+    title: null,
+    startedAt: "2026-04-20T00:00:00.000Z",
+    completedAt: "2026-04-20T00:00:00.000Z",
+    updatedAt: "2026-04-20T00:00:00.000Z",
+    type: "system_notice",
+    message: "Account chosen",
+  };
+
+  it("keeps the chosen account and reason code on a notice item", () => {
+    expect(
+      decodeAccountItem({
+        ...notice,
+        accountRoutePick: { instanceId: "claude_b", reason: "usage_limit_failure" },
+      }),
+    ).toMatchObject({
+      accountRoutePick: { instanceId: "claude_b", reason: "usage_limit_failure" },
+    });
+  });
+
+  it("keeps accountRoute off the thread shell", () => {
+    expect(OrchestrationV2AppThread.fields).toHaveProperty("accountRoute");
+    expect(OrchestrationV2ThreadShell.fields).not.toHaveProperty("accountRoute");
   });
 });

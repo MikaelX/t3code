@@ -2,17 +2,20 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
 import { DEFAULT_READ_ALOUD_SETTINGS } from "./readAloud.ts";
+import { AuthProvidersManageScope } from "./auth.ts";
 import { type CommandId, ProjectId } from "./baseSchemas.ts";
 import {
   ProviderDriverKind,
   ProviderInstanceEnvironment,
   ProviderInstanceId,
+  withUseInAccountRouter,
 } from "./providerInstance.ts";
 import {
   ClientSettingsSchema,
   ClaudeSettings,
   DEFAULT_SERVER_SETTINGS,
   requiredScopesForProjectMutation,
+  requiredScopesForServerSettingsPatch,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
@@ -403,3 +406,40 @@ it.each(["chatgpt", "openai"])(
     expect(settings.speechCorrectionWord).toBe("correct");
   },
 );
+
+describe("0001 AC-11 account router settings", () => {
+  it("defaults providerOrder to empty and accepts an explicit order", () => {
+    expect(decodeServerSettings({}).providerOrder).toEqual([]);
+    expect(
+      decodeServerSettingsPatch({ providerOrder: ["claude_b", "claude_a"] }).providerOrder,
+    ).toEqual(["claude_b", "claude_a"]);
+  });
+
+  it("needs providers:manage to change providerOrder or the router switch", () => {
+    expect(
+      requiredScopesForServerSettingsPatch(
+        decodeServerSettingsPatch({ providerOrder: ["claude_a"] }),
+      ),
+    ).toEqual([AuthProvidersManageScope]);
+    expect(
+      requiredScopesForServerSettingsPatch(
+        decodeServerSettingsPatch({
+          providerInstances: { claude_a: { driver: "claudeAgent", useInAccountRouter: true } },
+        }),
+      ),
+    ).toEqual([AuthProvidersManageScope]);
+  });
+
+  it("keeps the router switch and gives an unconfigured default instance an entry", () => {
+    const driver = ProviderDriverKind.make("claudeAgent");
+    expect(withUseInAccountRouter(undefined, driver, true)).toEqual({
+      driver,
+      useInAccountRouter: true,
+    });
+    expect(
+      decodeServerSettings({
+        providerInstances: { claude_a: { driver: "claudeAgent", useInAccountRouter: true } },
+      }).providerInstances[ProviderInstanceId.make("claude_a")]?.useInAccountRouter,
+    ).toBe(true);
+  });
+});

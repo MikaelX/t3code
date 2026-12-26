@@ -83,6 +83,8 @@ export const ProviderInstanceConfig = Schema.Struct({
   environment: Schema.optionalKey(ProviderInstanceEnvironment),
   enabled: Schema.optionalKey(Schema.Boolean),
   usageAccess: Schema.optionalKey(ProviderUsageAccess),
+  /** Claude accounts only: the account router may move threads to and from this account. */
+  useInAccountRouter: Schema.optionalKey(Schema.Boolean),
   config: Schema.optionalKey(Schema.Unknown),
 });
 export type ProviderInstanceConfig = typeof ProviderInstanceConfig.Type;
@@ -93,6 +95,13 @@ export const withProviderUsageAccess = (
   driver: ProviderDriverKind,
   usageAccess: ProviderUsageAccess,
 ): ProviderInstanceConfig => ({ ...(instance ?? { driver }), usageAccess });
+
+/** The account router switch; a default instance with no entry gets one. */
+export const withUseInAccountRouter = (
+  instance: ProviderInstanceConfig | undefined,
+  driver: ProviderDriverKind,
+  useInAccountRouter: boolean,
+): ProviderInstanceConfig => ({ ...(instance ?? { driver }), useInAccountRouter });
 
 export const ProviderInstanceMutation = Schema.Union([
   Schema.Struct({
