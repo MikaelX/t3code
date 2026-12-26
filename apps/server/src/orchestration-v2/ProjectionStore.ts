@@ -1,3 +1,4 @@
+import type { AccountUsageFailure } from "./accountRouter.ts";
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
 import {
   type PlanId,
@@ -250,6 +251,16 @@ export type ProjectionRecoveryKind =
   | "subagent-results"
   | "delegated-completions"
   | "unread-steers";
+
+export interface ProjectionAccountFailoverCandidate {
+  readonly threadId: ThreadId;
+  readonly projectId: ProjectId;
+  /** The run that hit the limit, and the account and model it ran on. */
+  readonly runId: RunId;
+  readonly instanceId: ProviderInstanceId;
+  readonly model: string;
+  readonly failoverTried: ReadonlyArray<ProviderInstanceId>;
+}
 
 export type ProjectionLimitRecoveryCandidate = Pick<
   OrchestrationV2ThreadShell,
@@ -1092,6 +1103,15 @@ export interface ProjectionStoreV2Shape {
     readonly snooze: boolean;
   }) => Effect.Effect<ReadonlyArray<LimitRecoveryRow>, ProjectionStoreV2Error>;
   /** Epoch ms of the next armed reset or snooze end after `now`, when a waiting thread becomes a candidate. */
+  /** Usage-limit failures of these accounts that may still block them. */
+  readonly getAccountUsageFailures: (options: {
+    readonly now: DateTime.Utc;
+    readonly instanceIds: ReadonlyArray<ProviderInstanceId>;
+  }) => Effect.Effect<ReadonlyArray<AccountUsageFailure>, ProjectionStoreV2Error>;
+  /** Threads whose latest run hit a usage limit in the last hour and was not failed over. */
+  readonly getAccountFailoverCandidates: (options: {
+    readonly now: DateTime.Utc;
+  }) => Effect.Effect<ReadonlyArray<ProjectionAccountFailoverCandidate>, ProjectionStoreV2Error>;
   readonly getLimitRecoveryWakeAt: (
     now: DateTime.Utc,
   ) => Effect.Effect<number | null, ProjectionStoreV2Error>;
@@ -7839,6 +7859,131 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           (value): value is number => value != null,
         );
         return wakes.length === 0 ? null : Math.round(Math.min(...wakes));
+      },
+      Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+    );
+
+    const getAccountUsageFailures = Effect.fn("ProjectionStore.getAccountUsageFailures")(
+      function* (options: Parameters<ProjectionStoreV2Shape["getAccountUsageFailures"]>[0]) {
+        if (options.instanceIds.length === 0) return [];
+        const now = DateTime.formatIso(options.now);
+        // Spelled as in 099_BackgroundRecoveryIndexes so the partial index serves it.
+        const rows = yield* sql<{
+          readonly instance_id: string;
+          readonly model: string;
+          readonly failed_at: string;
+          readonly reset_at: string | null;
+        }>`
+          SELECT r.provider_instance_id AS instance_id,
+            json_extract(r.payload_json, '$.modelSelection.model') AS model,
+            COALESCE(r.completed_at, r.requested_at) AS failed_at,
+            json_extract(item.payload_json, '$.failure.resetAt') AS reset_at
+          FROM orchestration_v2_projection_turn_items item
+          INNER JOIN orchestration_v2_projection_runs r ON r.run_id = item.run_id
+          WHERE item.type = 'error' AND item.status = 'failed'
+            AND CASE WHEN json_valid(item.payload_json) THEN
+              json_extract(item.payload_json, '$.failure.class') = 'usage_limit'
+              ELSE 0 END
+            AND r.provider_instance_id IN ${sql.in(options.instanceIds)}
+            AND (
+              julianday(COALESCE(r.completed_at, r.requested_at)) > julianday(${now}, '-1 hours')
+              OR julianday(json_extract(item.payload_json, '$.failure.resetAt')) > julianday(${now})
+            )
+        `;
+        return rows.map((row) => ({
+          instanceId: ProviderInstanceId.make(row.instance_id),
+          model: row.model,
+          failedAt: row.failed_at,
+          resetAt: row.reset_at,
+        }));
+      },
+      Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+    );
+
+    const getAccountFailoverCandidates = Effect.fn("ProjectionStore.getAccountFailoverCandidates")(
+      function* (options: Parameters<ProjectionStoreV2Shape["getAccountFailoverCandidates"]>[0]) {
+        const now = DateTime.formatIso(options.now);
+        const rows = yield* sql<{
+          readonly thread_id: string;
+          readonly payload_json: string;
+          readonly updated_at: string;
+          readonly run_id: string;
+          readonly instance_id: string;
+          readonly model: string;
+        }>`
+          SELECT t.thread_id, t.payload_json, t.updated_at, r.run_id,
+            r.provider_instance_id AS instance_id,
+            json_extract(r.payload_json, '$.modelSelection.model') AS model
+          FROM orchestration_v2_projection_threads t
+          INNER JOIN orchestration_v2_projection_runs r ON r.run_id = (
+            SELECT latest.run_id FROM orchestration_v2_projection_runs latest
+            WHERE latest.thread_id = t.thread_id
+              AND latest.status <> 'queued'
+              AND NOT (
+                latest.status = 'cancelled'
+                AND json_extract(latest.payload_json, '$.startedAt') IS NULL
+              )
+            ORDER BY latest.completed_at IS NULL DESC, latest.completed_at DESC,
+              latest.ordinal DESC, latest.run_id DESC
+            LIMIT 1
+          ) AND r.status = 'failed'
+          WHERE t.deleted_at IS NULL
+            AND t.archived_at IS NULL
+            AND t.provider_instance_id = r.provider_instance_id
+            AND julianday(r.completed_at) > julianday(${now}, '-1 hours')
+            AND t.thread_id IN (
+              SELECT failure.thread_id FROM orchestration_v2_projection_turn_items failure
+              WHERE failure.type = 'error' AND failure.status = 'failed'
+                AND CASE WHEN json_valid(failure.payload_json) THEN
+                  json_extract(failure.payload_json, '$.failure.class') = 'usage_limit'
+                  ELSE 0 END
+            )
+            AND EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_turn_items error
+              WHERE error.thread_id = t.thread_id AND error.run_id = r.run_id
+                AND error.type = 'error' AND error.status = 'failed'
+                AND error.node_id IS json_extract(r.payload_json, '$.rootNodeId')
+                AND json_extract(error.payload_json, '$.failure.class') = 'usage_limit'
+            )
+            AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
+            AND json_extract(t.payload_json, '$.handoff.state') IS NOT 'departed'
+            AND json_extract(t.payload_json, '$.linkOrigin') IS NULL
+            AND COALESCE(json_extract(t.payload_json, '$.accountRoute.pinned'), 0) = 0
+            AND json_extract(t.payload_json, '$.accountRoute.failoverRunId') IS NOT r.run_id
+            AND (
+              json_extract(t.payload_json, '$.snoozedUntil') IS NULL
+              OR julianday(json_extract(t.payload_json, '$.snoozedUntil')) <= julianday(${now})
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_threads parent
+              WHERE json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+                AND parent.thread_id = json_extract(t.payload_json, '$.lineage.parentThreadId')
+                AND (
+                  json_extract(parent.payload_json, '$.settledOverride') = 'settled'
+                  OR json_extract(parent.payload_json, '$.archivedAt') IS NOT NULL
+                  OR parent.deleted_at IS NOT NULL
+                )
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_runtime_requests request
+              WHERE request.thread_id = t.thread_id AND request.status = 'pending'
+            )
+          ORDER BY t.thread_id
+        `;
+        const candidates: Array<ProjectionAccountFailoverCandidate> = [];
+        for (const row of rows) {
+          const thread = yield* decodeThreadRow(row).pipe(Effect.option);
+          if (Option.isNone(thread)) continue;
+          candidates.push({
+            threadId: thread.value.id,
+            projectId: thread.value.projectId,
+            runId: RunId.make(row.run_id),
+            instanceId: ProviderInstanceId.make(row.instance_id),
+            model: row.model,
+            failoverTried: thread.value.accountRoute?.failoverTried ?? [],
+          });
+        }
+        return candidates;
       },
       Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
     );
@@ -15327,6 +15472,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getProviderControlContext: readOnReader(getProviderControlContext),
       getLimitRecoveryCandidates: readOnReader(getLimitRecoveryCandidates),
       getLimitRecoveryWakeAt: readOnReader(getLimitRecoveryWakeAt),
+      getAccountUsageFailures: readOnReader(getAccountUsageFailures),
+      getAccountFailoverCandidates: readOnReader(getAccountFailoverCandidates),
       getRecoveryThreadIds: readOnReader(getRecoveryThreadIds),
       endDeletedThreadProviderWork,
       getUnreadableThreadIds: readOnReader(getUnreadableThreadIds),

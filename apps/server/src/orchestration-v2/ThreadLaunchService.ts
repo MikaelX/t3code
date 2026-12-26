@@ -16,6 +16,7 @@ import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { GitCommandError } from "@t3tools/contracts/git";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
+  OrchestrationV2AccountPick,
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
@@ -146,6 +147,10 @@ export interface ThreadLaunchInput {
   };
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;
+  /** The user's account choice; honoured only from a user client. */
+  readonly accountPick?: OrchestrationV2AccountPick;
+  /** A scheduled task, MCP call or delegation named the account, which pins the thread. */
+  readonly accountNamed?: true;
   /** The linked environment this launch is for, if one asked for it. */
   readonly linkOrigin?: OrchestrationV2LinkOrigin;
   /** The parent there, when that environment's agent delegated this as a task. */
@@ -1761,6 +1766,8 @@ const make = Effect.gen(function* () {
               ...(input.workflowRun === undefined ? {} : { workflowRun: input.workflowRun }),
               createdBy: input.createdBy,
               creationSource: input.creationSource,
+              ...(input.accountPick === undefined ? {} : { accountPick: input.accountPick }),
+              ...(input.accountNamed === undefined ? {} : { accountNamed: input.accountNamed }),
               ...(initialMessage === undefined
                 ? {}
                 : { initialMessage: { ...initialMessage, workspaceStrategy } }),
@@ -1810,6 +1817,8 @@ const make = Effect.gen(function* () {
               commandId: messageCommandId,
               threadId,
               modelSelection: input.modelSelection,
+              ...(input.accountPick === undefined ? {} : { accountPick: input.accountPick }),
+              ...(input.accountNamed === undefined ? {} : { accountNamed: input.accountNamed }),
               dispatchMode: { type: "defer_start", workspaceStrategy },
               createdBy: input.createdBy,
               creationSource: input.creationSource,
