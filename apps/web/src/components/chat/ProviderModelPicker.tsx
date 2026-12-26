@@ -319,29 +319,33 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     "data-chat-provider-model-picker-label": "true",
   } as const;
 
+  // A row of its own above the columns, so it never takes a column's width or height.
+  const autoRow = accountAuto ? (
+    <div className="flex min-w-0 shrink-0 border-b border-border/70 p-1">
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-pressed={accountAuto.selected}
+        className="min-w-0 flex-1 justify-start"
+        onClick={() => {
+          setIsMenuOpen(false);
+          accountAuto.onSelect();
+        }}
+      >
+        <CheckIcon
+          aria-hidden
+          className={accountAuto.selected ? "size-3.5" : "size-3.5 opacity-0"}
+        />
+        <T>Auto</T>
+        <span className="min-w-0 truncate text-muted-foreground">
+          <T>Picks the account for you</T>
+        </span>
+      </Button>
+    </div>
+  ) : null;
+
   const picker = (
     <>
-      {accountAuto ? (
-        <Button
-          variant="ghost"
-          size="sm"
-          aria-pressed={accountAuto.selected}
-          className="m-1 justify-start"
-          onClick={() => {
-            setIsMenuOpen(false);
-            accountAuto.onSelect();
-          }}
-        >
-          <CheckIcon
-            aria-hidden
-            className={accountAuto.selected ? "size-3.5" : "size-3.5 opacity-0"}
-          />
-          <T>Auto</T>
-          <span className="text-muted-foreground">
-            <T>Picks the account for you</T>
-          </span>
-        </Button>
-      ) : null}
       <ModelPickerContent
         searchInputRef={searchInputRef}
         environmentId={props.environmentId}
@@ -534,6 +538,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         {props.effortColumn ? (
           <DockedPickerContext value={{ modelLabel: triggerTitle }}>
             <div className="flex max-h-(--available-height) max-w-(--available-width) flex-col">
+              {autoRow}
               {/* One fixed height, so a model with more options never resizes the popup. Short
                   windows shrink it and keep the footer. */}
               <div className="flex h-86.5 min-h-0 max-sm:h-auto max-sm:flex-col">
@@ -556,7 +561,10 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
             </div>
           </DockedPickerContext>
         ) : (
-          picker
+          <>
+            {autoRow}
+            {picker}
+          </>
         )}
         {props.selectedModels === undefined && !docked ? (
           <ChatGptSharingControl provider={activeEntry?.snapshot ?? null} />
