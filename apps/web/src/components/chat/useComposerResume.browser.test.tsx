@@ -16,7 +16,19 @@ vi.mock(import("../../state/use-orchestration-command"), async (importOriginal) 
   }) as never,
 }));
 
+vi.mock(import("../../state/server"), async (importOriginal) => {
+  const actual = await importOriginal();
+  const { Atom } = await import("effect/reactivity");
+  const config = Atom.make({ environment: { capabilities: { accountRouter: true } } });
+  return {
+    ...actual,
+    serverEnvironment: { ...actual.serverEnvironment, configValueAtom: (() => config) as never },
+  };
+});
+
 import { render } from "../../../test/render";
+import { useAccountPickStore } from "../../accountPickStore";
+import { composerTargetKey } from "../../composerDraftStore";
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import { useComposerResume } from "./useComposerResume";
 
@@ -91,4 +103,25 @@ it("continues on the resumed thread's model after the composer moves to another 
     manualContinuationOfRunId: "run:interrupted",
     modelSelection: threadAModel,
   });
+});
+
+it("[0001 AC-9] carries a manual account pick on Resume and clears it once sent", async () => {
+  const { startedTurn } = setup();
+  const key = composerTargetKey({
+    environmentId: EnvironmentId.make("environment:test"),
+    threadId: threadA,
+  });
+  useAccountPickStore.getState().setPick(key, "manual");
+  const composerRef: ComposerHandleRef = { current: composerShowing(threadAModel) };
+  await using screen = await render(
+    <ResumeButton
+      composerRef={composerRef}
+      persistSettings={async () => AsyncResult.success(undefined)}
+    />,
+  );
+
+  await screen.getByRole("button", { name: "Resume" }).click();
+
+  expect(await startedTurn.promise).toMatchObject({ accountPick: "manual" });
+  await vi.waitFor(() => expect(useAccountPickStore.getState().picks[key]).toBeUndefined());
 });

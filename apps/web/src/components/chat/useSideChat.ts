@@ -26,13 +26,8 @@ import { useRef } from "react";
 import { newMessageId, newThreadId, randomUUID } from "~/lib/utils";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { composerTargetKey, useComposerDraftStore } from "../../composerDraftStore";
-import {
-  accountPickForDispatch,
-  supportsAccountRouter,
-} from "@t3tools/client-runtime/account-router";
 import { useAccountPickStore } from "../../accountPickStore";
-import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { serverEnvironment } from "../../state/server";
+import { readAccountPick } from "./accountPickSend";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { startPanelOpen, useRightPanelStore } from "../../rightPanelStore";
 import { readThreadShell, waitForThreadShell } from "../../state/entities";
@@ -52,16 +47,6 @@ export type SideChatMessage = Pick<
 
 /** What a new side chat starts with: a message it sends, or a prompt left unsent in its composer. */
 type SideChatStart = { readonly message?: SideChatMessage; readonly draft?: string };
-
-function readAccountPick(threadRef: ScopedThreadRef) {
-  return accountPickForDispatch({
-    supported: supportsAccountRouter(
-      appAtomRegistry.get(serverEnvironment.configValueAtom(threadRef.environmentId))?.environment
-        .capabilities,
-    ),
-    draftPick: useAccountPickStore.getState().picks[composerTargetKey(threadRef)],
-  });
-}
 
 /**
  * Starts side chats from `threadRef`, or offers none when it is null. `open` forks the thread,
