@@ -9296,6 +9296,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       projection = applyToProjection(projection, event);
     }
+    // A failover takes the queued follow-ups along, released behind the continuation. None
+    // was bound by hand: a manual pick pins the thread, and a pinned thread is not failed over.
+    if ("accountFailoverOfRunId" in command && command.accountFailoverOfRunId !== undefined) {
+      const failed = projection.thread.providerInstanceId;
+      const target = command.modelSelection!.instanceId;
+      const now = yield* DateTime.now;
+      for (const queued of queuedRunsInDeliveryOrder(projection)) {
+        if (queuedRunModelSelection(projection, queued).instanceId !== failed) continue;
+        const event = yield* emit(
+          events,
+          command,
+        )({
+          type: "run.updated",
+          threadId: command.threadId,
+          runId: queued.id,
+          providerInstanceId: target,
+          occurredAt: now,
+          payload: {
+            ...queued,
+            providerInstanceId: target,
+            modelSelection: { ...queued.modelSelection, instanceId: target },
+            queueHeld: false,
+          },
+        });
+        projection = applyToProjection(projection, event);
+      }
+    }
     const destination = command.modelSelection ?? projection.thread.modelSelection;
     const queuedDestination =
       command.modelSelection === undefined ? queueTailModelSelection(projection) : destination;

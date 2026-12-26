@@ -8028,6 +8028,52 @@ it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
       assert.deepEqual(picks(sent), []);
     }),
   );
+
+  it.effect.each([{ noReset: false }, { noReset: true }])(
+    "0001 AC-5 queued follow-ups move with the failover (no reset: $noReset)",
+    ({ noReset }) =>
+      Effect.gen(function* () {
+        const thread = yield* setup(`queued-${noReset}`);
+        const sweep = yield* makeSweep;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const events = yield* EventSink.EventSinkV2;
+        yield* recordTurnInputs;
+        yield* thread.send();
+        yield* thread.send({ text: "Second." });
+        const waiting = yield* thread.send({ text: "Third." });
+        const failed = waiting.runs[0]!;
+        const now = yield* DateTime.now;
+        // The failed run is not the last one, so it is ended by hand.
+        yield* events.write({
+          commandId: CommandId.make(`router:hold:${noReset}`),
+          events: waiting.runs.slice(1).map((run) => ({
+            id: EventId.make(`router:hold:${noReset}:${run.id}`),
+            type: "run.updated" as const,
+            threadId: thread.threadId,
+            occurredAt: now,
+            payload: { ...run, queueHeld: true },
+          })),
+        });
+        yield* thread.finish(true, noReset, 30, failed.id);
+        yield* sweep.run;
+        const moved = yield* thread.orchestrator.getThreadProjection(thread.threadId);
+        const queued = moved.runs.filter((run) => run.status === "queued");
+        assert.equal(queued.length, 2);
+        for (const run of queued) {
+          assert.equal(run.providerInstanceId, claudeInstanceId);
+          assert.equal(run.modelSelection.instanceId, claudeInstanceId);
+          assert.notEqual(run.queueHeld, true);
+        }
+        const continued = moved.runs.at(-1)!;
+        assert.notEqual(continued.status, "queued");
+        yield* worker.drain();
+        yield* thread.finish();
+        yield* thread.orchestrator.resumeQueuedRuns;
+        const next = yield* thread.orchestrator.getThreadProjection(thread.threadId);
+        assert.notEqual(next.runs.find((run) => run.id === queued[0]!.id)?.status, "queued");
+        assert.equal(next.runs.find((run) => run.id === queued[1]!.id)?.status, "queued");
+      }),
+  );
 });
 
 const layerRouterSharedHomeTest = layerRouterTestWith(
