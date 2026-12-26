@@ -1,3 +1,10 @@
+import {
+  accountPickForDispatch,
+  isStaleDraftAccount,
+  supportsAccountRouter,
+} from "@t3tools/client-runtime/account-router";
+import type { OrchestrationV2AccountPick } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { useComposerAttachmentActions } from "./use-composer-attachment-actions";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import * as Effect from "effect/Effect";
@@ -108,6 +115,7 @@ import {
   scheduleUnusedComposerAttachmentCleanup,
   setComposerDraftText,
   setFreshSessionPending,
+  updateComposerDraftSettings,
   useComposerDraft,
   useComposerDraftSettings,
 } from "./use-composer-drafts";
@@ -277,13 +285,24 @@ export function useThreadDraftForThread(input: {
   };
 }
 
+/** A pick is spent by the send that carried it; one made since belongs to the next message. */
+function forgetSentAccountPick(draftKey: string, sent: OrchestrationV2AccountPick | undefined) {
+  if (sent !== undefined && getComposerDraftSnapshot(draftKey).accountPick === sent) {
+    updateComposerDraftSettings(draftKey, { accountPick: undefined });
+  }
+}
+
 export function useThreadComposerState(input: {
   readonly workspaceMissing?: boolean;
   /** Forks the thread into a side chat that gets `message`; resolves false when it did not start. */
   readonly startSideChat: (
     source: ScopedThreadRef,
     message: SideChatMessage,
-    settings: { readonly runtimeMode: RuntimeMode; readonly modelSelection: ModelSelection },
+    settings: {
+      readonly runtimeMode: RuntimeMode;
+      readonly modelSelection: ModelSelection;
+      readonly accountPick?: OrchestrationV2AccountPick | undefined;
+    },
   ) => Promise<boolean>;
 }) {
   const {
@@ -381,6 +400,36 @@ export function useThreadComposerState(input: {
   const selectedDraft = useComposerDraftSettings(composerDraftKey);
   const threadDraftSettings = useComposerDraftSettings(selectedThreadKey);
   const selectedThreadQueueCount = selectedThreadQueuedMessages.length;
+  // A thread the server moved to another account takes the draft's account with it.
+  const threadInstanceId = selectedThreadShell?.providerInstanceId ?? null;
+  const accountRouterSupported = supportsAccountRouter(
+    selectedEnvironmentRuntime?.serverConfig?.environment.capabilities,
+  );
+  const seenAccountRef = useRef<{
+    threadKey: string | null;
+    instanceId: ProviderInstanceId | null;
+  }>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the stored composer draft in step with a move the server made to the thread.
+  useEffect(() => {
+    const previous =
+      seenAccountRef.current?.threadKey === selectedThreadKey
+        ? seenAccountRef.current.instanceId
+        : null;
+    seenAccountRef.current = { threadKey: selectedThreadKey, instanceId: threadInstanceId };
+    if (!accountRouterSupported || selectedThreadKey === null) return;
+    const stale = isStaleDraftAccount({
+      previousThreadInstanceId: previous,
+      threadInstanceId,
+      draftInstanceId:
+        getComposerDraftSnapshot(selectedThreadKey).modelSelection?.instanceId ?? null,
+    });
+    if (stale) {
+      updateComposerDraftSettings(selectedThreadKey, {
+        modelSelection: undefined,
+        accountPick: undefined,
+      });
+    }
+  }, [accountRouterSupported, selectedThreadKey, threadInstanceId]);
   const selectedThread = selectedThreadShell;
   const serverConfig = selectedEnvironmentRuntime?.serverConfig;
   const threadModelSelection = selectedThread
@@ -835,6 +884,10 @@ export function useThreadComposerState(input: {
             {
               runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
               modelSelection,
+              accountPick: accountPickForDispatch({
+                supported: supportsAccountRouter(serverConfig?.environment.capabilities),
+                draftPick: draft.accountPick,
+              }),
             },
           );
         });
@@ -842,6 +895,7 @@ export function useThreadComposerState(input: {
         clearComposerDraftContent(threadKey, { deferAttachmentCleanup: true });
         const started = await starting;
         if (AsyncResult.isSuccess(started) && started.value) {
+          forgetSentAccountPick(threadKey, draft.accountPick);
           scheduleUnusedComposerAttachmentCleanup(attachments);
         } else {
           // Restore with uncapped append; a capped merge could drop attachments added meanwhile.
@@ -1000,6 +1054,7 @@ export function useThreadComposerState(input: {
       attachments,
       context: draft.context,
       modelSelection,
+      ...(draft.accountPick ? { accountPick: draft.accountPick } : {}),
       runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
       interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
       ...(compactBeforeSend
@@ -1014,6 +1069,7 @@ export function useThreadComposerState(input: {
     if (freshContext) setFreshSessionPending(threadKey, false);
     enqueuePromise.then(
       () => {
+        forgetSentAccountPick(threadKey, draft.accountPick);
         // A toggle made while this send was in flight belongs to the next message.
         if (keptFullHistory) setKeepFullHistory(threadKey, false);
         // The outbox now holds the message; a kill before the debounced save would bring the draft back.
@@ -1150,6 +1206,7 @@ export function useThreadComposerState(input: {
     promptSuggestion,
     feedbackSubmissions,
     dismissFeedback,
+    accountPick: selectedDraft.accountPick,
     selectedThreadActivityRun,
     selectedThreadAnnouncedRun,
     selectedThreadDetailBehindShell,

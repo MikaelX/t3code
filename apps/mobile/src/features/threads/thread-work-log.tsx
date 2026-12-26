@@ -1,3 +1,4 @@
+import { accountRouteLine } from "@t3tools/client-runtime/account-router-rows";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { Button } from "../../components/ui/Button";
 import { ProposedPlanCard } from "./ProposedPlanCard";
@@ -1228,7 +1229,8 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
       : NOT_SIGNED_IN,
   );
   const noticeSettings = useAtomValue(
-    signInNotice.type === "system_notice" && signInNotice.mcpSignIn !== undefined
+    signInNotice.type === "system_notice" &&
+      (signInNotice.mcpSignIn !== undefined || signInNotice.accountRoutePick !== undefined)
       ? serverEnvironment.settingsValueAtom(props.environmentId)
       : NO_SETTINGS,
   );
@@ -1442,14 +1444,24 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
     );
   const toolPresentation = resolveWorkEntryToolPresentation(workEntry, undefined, messages);
   const answer = workEntry.questionAnswer;
+  // A notice the account router wrote names the account and why it was chosen.
+  const routePick = notice.type === "system_notice" ? notice.accountRoutePick : undefined;
+  const routeLine =
+    routePick === undefined ? undefined : accountRouteLine(noticeSettings, routePick, messages);
   const previewText =
-    readTitle ?? row.groupStandIn?.label ?? workEntryRowLabel(workEntry, false, messages);
+    routeLine ??
+    readTitle ??
+    row.groupStandIn?.label ??
+    workEntryRowLabel(workEntry, false, messages);
   const history = answer
     ? getQuestionAnswerHistory(answer, userInputRequestQuestions(row.projectedItem.item), messages)
     : null;
   const answerPreview = history?.preview;
   const displayText =
-    readTitle ?? row.groupStandIn?.label ?? workEntryRowLabel(workEntry, expanded, messages);
+    routeLine ??
+    readTitle ??
+    row.groupStandIn?.label ??
+    workEntryRowLabel(workEntry, expanded, messages);
   const expandedRetry = expanded && notice.type === "error" && notice.retry !== undefined;
   const accessiblePreview = [previewText, expandedRetry ? displayText : answerPreview]
     .filter(Boolean)

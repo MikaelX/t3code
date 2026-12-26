@@ -1,3 +1,6 @@
+import { accountRouteLine } from "@t3tools/client-runtime/account-router-rows";
+import type { OrchestrationV2AccountRoutePick } from "@t3tools/contracts/orchestrationV2";
+import { useMessages } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -141,6 +144,7 @@ export function ThreadHandoffRow(props: {
       surfaceColor={props.surfaceColor}
       label={gt`Context handoff`}
       failed={item.status === "failed"}
+      accountRoutePick={item.accountRoutePick}
     />
   );
 }
@@ -152,7 +156,9 @@ export function ThreadHandoffDivider(props: {
   surfaceColor: string;
   label: string;
   failed?: boolean;
+  accountRoutePick?: OrchestrationV2AccountRoutePick | undefined;
 }) {
+  const m = useMessages();
   const config = useAtomValue(serverEnvironment.configValueAtom(props.environmentId));
   const { endpoints } = props;
   const endpointProps = {
@@ -197,6 +203,11 @@ export function ThreadHandoffDivider(props: {
           <SymbolView name="arrow.right" size={12} tintColor={props.iconColor} />
         ) : null}
         <HandoffEndpoint {...endpoints.to} {...endpointProps} />
+        {props.accountRoutePick ? (
+          <Text className="w-full text-center text-xs text-foreground-muted">
+            {accountRouteLine(config?.settings, props.accountRoutePick, m)}
+          </Text>
+        ) : null}
       </View>
     </ThreadContextDivider>
   );

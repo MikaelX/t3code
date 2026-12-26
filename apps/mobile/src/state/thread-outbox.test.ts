@@ -712,3 +712,13 @@ describe("thread outbox", () => {
     ).toBe(true);
   });
 });
+
+describe("[0001 AC-10] queued account pick", () => {
+  it("survives storage", () => {
+    const message = {
+      ...queuedMessage({ messageId: "pick", createdAt: "2026-12-26T10:00:00.000Z" }),
+      accountPick: "auto" as const,
+    };
+    expect(decodeQueuedThreadMessage(encodeQueuedThreadMessage(message)).accountPick).toBe("auto");
+  });
+});

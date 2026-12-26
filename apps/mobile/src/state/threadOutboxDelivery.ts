@@ -1,3 +1,7 @@
+import {
+  accountPickForDispatch,
+  supportsAccountRouter,
+} from "@t3tools/client-runtime/account-router";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { trimMessageText } from "@t3tools/shared/model";
 import { changeRequestTermKind } from "../lib/changeRequestTerm";
@@ -210,6 +214,18 @@ function findCreationProject(
       candidate.environmentId === message.environmentId &&
       candidate.id === message.creation?.projectId,
   );
+}
+
+/** The queued message's account choice, sent only to a server that reads it. */
+function accountPickField(
+  config: { readonly environment: { readonly capabilities: { readonly accountRouter?: boolean } } },
+  message: QueuedThreadMessage,
+) {
+  const accountPick = accountPickForDispatch({
+    supported: supportsAccountRouter(config.environment.capabilities),
+    draftPick: message.accountPick,
+  });
+  return accountPick === undefined ? {} : { accountPick };
 }
 
 function settingsCommandId(message: QueuedThreadMessage, setting: string): CommandId {
@@ -437,6 +453,7 @@ export const recoverEditedCreationAfterDelivery = Effect.fn("ThreadOutbox.recove
       );
       updateComposerDraftSettings(draftKey, {
         ...(kept.modelSelection !== undefined ? { modelSelection: kept.modelSelection } : {}),
+        ...(kept.accountPick !== undefined ? { accountPick: kept.accountPick } : {}),
         ...(kept.runtimeMode !== undefined ? { runtimeMode: kept.runtimeMode } : {}),
         ...(kept.interactionMode !== undefined ? { interactionMode: kept.interactionMode } : {}),
       });
@@ -554,6 +571,7 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
       if (editing()) return yield* withdraw(getComposerDraftSnapshot(draftKey));
       updateComposerDraftSettings(draftKey, {
         ...(queuedMessage.modelSelection ? { modelSelection: queuedMessage.modelSelection } : {}),
+        ...(queuedMessage.accountPick ? { accountPick: queuedMessage.accountPick } : {}),
         ...(queuedMessage.runtimeMode ? { runtimeMode: queuedMessage.runtimeMode } : {}),
         ...(queuedMessage.interactionMode
           ? { interactionMode: queuedMessage.interactionMode }
@@ -1039,6 +1057,7 @@ export function createThreadOutboxDelivery(): {
             idleCompaction: "onReturn",
           },
           modelSelection: sendSettings.modelSelection,
+          ...accountPickField(currentConfig, queuedMessage),
           runtimeMode: sendSettings.runtimeMode,
           interactionMode: sendSettings.interactionMode,
           createdAt: queuedMessage.createdAt,
@@ -1084,6 +1103,7 @@ export function createThreadOutboxDelivery(): {
           attachments: prepared.attachments,
         },
         modelSelection: sendSettings.modelSelection,
+        ...accountPickField(currentConfig, queuedMessage),
         titleSeed: deriveThreadTitleSeed(
           { text: queuedMessage.text, attachments: queuedMessage.attachments },
           m,
@@ -1281,6 +1301,7 @@ export function createThreadOutboxDelivery(): {
           ),
           uploadedAttachments: prepared.attachments,
           modelSelection: sendSettings.modelSelection,
+          ...accountPickField(currentConfig, queuedMessage),
           runtimeMode: sendSettings.runtimeMode,
           interactionMode: sendSettings.interactionMode,
           workspaceMode: workspace.workspaceMode,

@@ -1,3 +1,5 @@
+import { supportsAccountRouter } from "@t3tools/client-runtime/account-router";
+import { withUseInAccountRouter } from "@t3tools/contracts/providerInstance";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation, usePreventRemove, type StaticScreenProps } from "@react-navigation/native";
 import {
@@ -406,6 +408,17 @@ function ProviderDetail(props: {
                 : void saveNow(withProviderEnabled(instance, enabled))
             }
           />
+          {row.driver === "claudeAgent" &&
+          supportsAccountRouter(environment.serverConfig.environment.capabilities) ? (
+            <SettingsSwitchRow
+              label={gt`Use in account router`}
+              value={instance.useInAccountRouter === true}
+              disabled={locked || pending}
+              onValueChange={(use) =>
+                void saveNow(withUseInAccountRouter(instance, instance.driver, use))
+              }
+            />
+          ) : null}
           {enablement.overridden ? (
             <ListActionRow
               icon="arrow.uturn.backward"

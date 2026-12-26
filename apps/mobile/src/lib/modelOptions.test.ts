@@ -7,6 +7,7 @@ import type { ServerConfig } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
 
 import {
+  resolveAccountAuto,
   buildModelOptions,
   describeUnavailableModelSelection,
   groupByProvider,
@@ -497,6 +498,56 @@ describe("synchronized mobile model visibility", () => {
         title: "Provider not allowed",
         detail: "Example Corp's policy does not allow the Claude provider. Choose another model.",
       });
+    });
+  });
+});
+
+describe("[0001 AC-10] resolveAccountAuto", () => {
+  const work = ProviderInstanceId.make("work");
+  const home = ProviderInstanceId.make("home");
+  const claude = ProviderDriverKind.make("claudeAgent");
+  const config = (accountRouter: boolean) =>
+    ({
+      environment: { capabilities: { accountRouter } },
+      providers: [],
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {
+          [work]: { driver: claude, useInAccountRouter: true },
+          [home]: { driver: claude, useInAccountRouter: true },
+        },
+      },
+    }) as unknown as ServerConfig;
+  const option = (instanceId: typeof work, model: string) =>
+    ({ key: `${instanceId}:${model}`, selection: { instanceId, model } }) as never;
+  const options = [option(work, "opus"), option(home, "sonnet"), option(home, "opus")];
+  const input = {
+    projectId: null,
+    selection: { instanceId: work, model: "opus" },
+    linked: false,
+    pinned: false,
+    draftPick: undefined,
+  };
+
+  it("is hidden on a server without the account router", () => {
+    expect(resolveAccountAuto(config(false), options, input)).toBeNull();
+  });
+
+  it("keeps the current account and is checked while the thread is not pinned", () => {
+    expect(resolveAccountAuto(config(true), options, input)).toEqual({
+      selected: true,
+      option: options[0],
+    });
+    expect(resolveAccountAuto(config(true), options, { ...input, pinned: true })?.selected).toBe(
+      false,
+    );
+  });
+
+  it("moves an account outside the pool to the first pool account, on the same model", () => {
+    const outside = { instanceId: ProviderInstanceId.make("codex"), model: "opus" };
+    expect(resolveAccountAuto(config(true), options, { ...input, selection: outside })).toEqual({
+      selected: false,
+      option: options[0],
     });
   });
 });

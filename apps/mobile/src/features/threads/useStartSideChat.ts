@@ -1,3 +1,4 @@
+import type { OrchestrationV2AccountPick } from "@t3tools/contracts/orchestrationV2";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import type { StartThreadTurnInput } from "@t3tools/client-runtime/operations";
@@ -79,7 +80,11 @@ export function useStartSideChat() {
   const start = async (
     source: ScopedThreadRef,
     message: SideChatMessage,
-    settings: { readonly runtimeMode: RuntimeMode; readonly modelSelection: ModelSelection },
+    settings: {
+      readonly runtimeMode: RuntimeMode;
+      readonly modelSelection: ModelSelection;
+      readonly accountPick?: OrchestrationV2AccountPick | undefined;
+    },
     reuseUnconfirmed = true,
   ): Promise<boolean> => {
     const readShell = (threadId: ThreadId) =>
@@ -206,6 +211,7 @@ export function useStartSideChat() {
         threadId: targetThreadId,
         message: { messageId, role: "user", ...content },
         modelSelection: settings.modelSelection,
+        ...(settings.accountPick ? { accountPick: settings.accountPick } : {}),
         titleSeed,
         runtimeMode,
         interactionMode: "default",
@@ -229,6 +235,10 @@ export function useStartSideChat() {
   return (
     source: ScopedThreadRef,
     message: SideChatMessage,
-    settings: { readonly runtimeMode: RuntimeMode; readonly modelSelection: ModelSelection },
+    settings: {
+      readonly runtimeMode: RuntimeMode;
+      readonly modelSelection: ModelSelection;
+      readonly accountPick?: OrchestrationV2AccountPick | undefined;
+    },
   ) => start(source, message, settings);
 }

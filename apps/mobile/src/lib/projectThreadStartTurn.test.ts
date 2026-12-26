@@ -85,3 +85,30 @@ describe("project thread title", () => {
     expect(input.bootstrap.prepareWorktree).not.toHaveProperty("branch");
   });
 });
+
+describe("[0001 AC-10] account pick on a new thread", () => {
+  const spec = {
+    projectId: ProjectId.make("project"),
+    projectCwd: "/workspace",
+    threadId: "thread",
+    commandId: "command",
+    messageId: "message",
+    createdAt: "2026-12-26T00:00:00Z",
+    text: "hi",
+    uploadedAttachments: [],
+    modelSelection: { instanceId: ProviderInstanceId.make("work"), model: "opus" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    workspaceMode: "local",
+    branch: null,
+    worktreePath: null,
+    startFromOrigin: false,
+  } satisfies ProjectThreadStartTurnSpec;
+
+  it("carries the pick, and none when there is none", () => {
+    expect(buildProjectThreadStartTurnInput({ ...spec, accountPick: "manual" }).accountPick).toBe(
+      "manual",
+    );
+    expect(buildProjectThreadStartTurnInput(spec)).not.toHaveProperty("accountPick");
+  });
+});

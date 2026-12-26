@@ -61,6 +61,7 @@ import { cn } from "../../lib/cn";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import {
   buildModelOptions,
+  resolveAccountAuto,
   groupByProvider,
   serverConfigForCwd,
   type ModelOption,
@@ -297,6 +298,8 @@ type ThreadSettingsSessionProps = {
   readonly onPromptChange: (prompt: string) => void;
   readonly reportedModelSelection?: ModelSelection | null;
   readonly onSelectModel: (option: ModelOption) => void;
+  /** The account router's "Auto" entry; absent where it is not offered. */
+  readonly accountAuto?: { readonly selected: boolean; readonly onSelect: () => void } | null;
   readonly onClose: () => void;
   readonly restoreSelection?: (selection: ModelSelection) => ModelSelection;
   readonly onUpdateOptionSelections: (selections: ReadonlyArray<ProviderOptionSelection>) => void;
@@ -333,6 +336,7 @@ type ThreadSettingsSessionValue = {
   readonly applyOptionChange: (id: string, value: string | boolean) => void;
   readonly isApplied: (option: ModelOption) => boolean;
   readonly pressModel: (option: ModelOption) => void;
+  readonly accountAuto: ThreadSettingsSessionProps["accountAuto"];
   readonly setSearchQuery: (query: string) => void;
   readonly toggleProvider: (providerKey: string) => void;
   /** The provider whose catalog for this folder the picker keeps fresh. */
@@ -596,6 +600,7 @@ function ThreadSettingsSessionProvider(
     applyOptionChange,
     isApplied,
     pressModel,
+    accountAuto: props.accountAuto,
     rail,
     selectRail: setRailChoice,
     setSearchQuery,
@@ -686,6 +691,28 @@ function ThreadSettingsModelListRow(props: {
       showProvider={props.showProvider === true}
       selected={session.isApplied(props.option)}
     />
+  );
+}
+
+function AccountAutoRow(props: { readonly selected: boolean; readonly onSelect: () => void }) {
+  const gt = useGT();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ selected: props.selected }}
+      className="mx-4 mb-1 flex-row items-center gap-3 rounded-xl px-4 py-3 active:bg-foreground/[0.06]"
+      onPress={props.onSelect}
+    >
+      <View className="flex-1">
+        <Text className="text-[15px] text-foreground">{gt`Auto`}</Text>
+        <Text className="text-xs text-foreground-muted">
+          {gt`The account router picks the account`}
+        </Text>
+      </View>
+      {props.selected ? (
+        <SymbolView name="checkmark" size={14} tintColorClassName="accent-icon" />
+      ) : null}
+    </Pressable>
   );
 }
 
@@ -1180,6 +1207,7 @@ function ThreadSettingsMainContent(props: {
       <ModelRail />
       <View className="my-2 w-px bg-foreground/[0.08]" />
       <View className="flex-1" onLayout={(event) => setHeight(event.nativeEvent.layout.height)}>
+        {session.accountAuto && !searching ? <AccountAutoRow {...session.accountAuto} /> : null}
         <View className="flex-1">
           {
             // oxlint-disable-next-line t3code/require-registered-list-scroll -- Sheet content; sheets sit outside workspace columns and keep their own header handling.
@@ -1319,6 +1347,18 @@ export function ExistingThreadSettingsRouteScreen({
   );
   const updateModelSelection = (selection: ModelSelection) =>
     selectThreadModel(route.params, selection, m);
+  const selectModelOption = (option: ModelOption) => {
+    const selection = withStoredThreadModelOptions(option, selectedThread.modelSelection);
+    rememberModelOptions(selection);
+    updateModelSelection(selection);
+  };
+  const auto = resolveAccountAuto(serverConfig, modelOptions, {
+    projectId: selectedThread.projectId,
+    selection: modelSelection,
+    linked: selectedThread.linkOrigin !== null,
+    pinned: structure?.projection.thread.accountRoute?.pinned === true,
+    draftPick: draftSettings.accountPick,
+  });
 
   return (
     <ThreadSettingsPickerScreen
@@ -1332,11 +1372,16 @@ export function ExistingThreadSettingsRouteScreen({
       prompt={prompt}
       onPromptChange={(text) => setComposerDraftText(draftKey, text)}
       reportedModelSelection={reportedModelSelection}
-      onSelectModel={(option) => {
-        const selection = withStoredThreadModelOptions(option, selectedThread.modelSelection);
-        rememberModelOptions(selection);
-        updateModelSelection(selection);
-      }}
+      onSelectModel={selectModelOption}
+      accountAuto={
+        auto && {
+          selected: auto.selected,
+          onSelect: () => {
+            selectModelOption(auto.option);
+            updateComposerDraftSettings(draftKey, { accountPick: "auto" });
+          },
+        }
+      }
       restoreSelection={withRememberedModelOptions}
       onUpdateOptionSelections={(options) => {
         const selection = { ...modelSelection, options };
@@ -1353,6 +1398,19 @@ export function ExistingThreadSettingsRouteScreen({
 export function NewTaskThreadSettingsRouteScreen() {
   const flow = useNewTaskFlow();
   const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
+  const configs = useAtomValue(environmentServerConfigsAtom);
+  const draftKey = flow.draftKey;
+  const auto = resolveAccountAuto(
+    flow.selectedEnvironmentId ? configs.get(flow.selectedEnvironmentId) : undefined,
+    flow.providerGroups.flatMap((group) => group.models),
+    {
+      projectId: flow.selectedProject?.id ?? null,
+      selection: flow.selectedModel,
+      linked: false,
+      pinned: false,
+      draftPick: useComposerDraftSettings(draftKey).accountPick,
+    },
+  );
 
   return (
     <ThreadSettingsPickerScreen
@@ -1364,6 +1422,17 @@ export function NewTaskThreadSettingsRouteScreen() {
       prompt={flow.prompt}
       onPromptChange={flow.setPrompt}
       onSelectModel={(option) => flow.setSelectedModelKey(option.key, option.selection.options)}
+      accountAuto={
+        auto && draftKey !== null
+          ? {
+              selected: auto.selected,
+              onSelect: () => {
+                flow.setSelectedModelKey(auto.option.key, auto.option.selection.options);
+                updateComposerDraftSettings(draftKey, { accountPick: "auto" });
+              },
+            }
+          : null
+      }
       restoreSelection={withRememberedModelOptions}
       onUpdateOptionSelections={flow.setSelectedModelOptions}
       runtimeMode={flow.runtimeMode}

@@ -1,3 +1,4 @@
+import { nextDraftAccountPick } from "@t3tools/client-runtime/account-router";
 import { ActiveNewTaskContext, ActiveNewTaskEnvironmentContext } from "../../state/active-new-task";
 import { orderPinnedEnvironmentsFirst } from "@t3tools/client-runtime/state/presentation";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -538,7 +539,14 @@ export function NewTaskFlowProvider(
       option.capabilities,
     );
     rememberModelOptions(selection);
-    updateComposerDraftSettings(selectedProjectDraftKey, { modelSelection: selection });
+    updateComposerDraftSettings(selectedProjectDraftKey, {
+      modelSelection: selection,
+      accountPick: nextDraftAccountPick({
+        pickedInstanceId: selection.instanceId,
+        shownInstanceId: selectedModel?.instanceId ?? null,
+        previous: getComposerDraftSnapshot(selectedProjectDraftKey).accountPick,
+      }),
+    });
     setStickyComposerModelSelection(selection);
   };
   const setSelectedModelOptions = (options: ReadonlyArray<ProviderOptionSelection> | undefined) => {
@@ -861,6 +869,7 @@ export function NewTaskFlowProvider(
       attachments: draft.attachments,
       context: draft.context,
       modelSelection: draftModelSelection,
+      ...(draft.accountPick ? { accountPick: draft.accountPick } : {}),
       runtimeMode: resolveNewThreadRuntimeMode(
         draft.runtimeMode,
         defaultRuntimeMode,
