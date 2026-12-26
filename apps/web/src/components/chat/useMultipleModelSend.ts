@@ -1,4 +1,8 @@
 import { useMessages, msg, plural, part } from "gt-react";
+import {
+  accountPickForDispatch,
+  supportsAccountRouter,
+} from "@t3tools/client-runtime/account-router";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -20,6 +24,7 @@ import type { ComposerHandleRef } from "../../composerHandleContext";
 import { releaseDraftAttachments } from "../../lib/attachmentUploadQueue";
 import type { buildMessageContext } from "../../lib/composerContextRecords";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { serverEnvironment } from "../../state/server";
 import { threadEnvironment } from "../../state/threads";
 import { draftSendGroup } from "../../lib/draftThreadGroup";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
@@ -157,6 +162,14 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
           clearedDraftSnapshot &&
         appAtomRegistry.get(fanoutSelectionsAtom) === submittedSelections;
       setThreadError(threadId, null);
+      // Each account was chosen by hand, so the router must not move any of these threads.
+      const accountPick = accountPickForDispatch({
+        supported: supportsAccountRouter(
+          appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId))?.environment
+            .capabilities,
+        ),
+        draftPick: "manual",
+      });
       // Every thread a group draft starts joins the draft's group.
       const group = draftSendGroup(
         draftId ? useComposerDraftStore.getState().getDraftSession(draftId)?.group : undefined,
@@ -190,6 +203,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                     }),
                   },
                   modelSelection: target.selection,
+                  ...(accountPick === undefined ? {} : { accountPick }),
                   titleSeed: title,
                   runtimeMode,
                   interactionMode: DEFAULT_INTERACTION_MODE,

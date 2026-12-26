@@ -49,12 +49,16 @@ import { deriveTimelineWorking } from "~/components/ChatView.logic";
 import { environmentCatalog } from "~/connection/catalog";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { createModelSelection } from "@t3tools/shared/model";
+import { useAccountPickStore } from "~/accountPickStore";
+import { draftFanoutSelectionsAtom } from "./chat/chatViewSend";
 import { environmentThreadDetails } from "~/state/threads";
 import {
   composerFileNeedsReattach,
   DraftId,
   readComposerDraftPrompt,
   useComposerDraftStore,
+  composerTargetKey,
 } from "~/composerDraftStore";
 import { buildMessageContext } from "~/lib/composerContextRecords";
 import {
@@ -72,6 +76,7 @@ import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestA
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
 import {
   CLAUDE_PROVIDER,
+  type FakeThread,
   CODEX_PROVIDER,
   ENVIRONMENT_ID,
   PROJECT_ID,
@@ -1835,4 +1840,158 @@ it("opening the sidebar sheet with its shortcut closes the composer model picker
     expect(document.querySelector('[data-mobile="true"][data-open]')).not.toBeNull(),
   );
   await expect.element(search).not.toBeInTheDocument();
+});
+
+const CLAUDE_MODEL = createModelSelection(
+  ProviderInstanceId.make("claudeAgent"),
+  "claude-opus-4-6",
+);
+const sends = () => dispatchedCommands().filter((command) => command.type === "message.dispatch");
+
+async function openRoutedThread(thread: FakeThread) {
+  const app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  useAccountPickStore
+    .getState()
+    .setPick(composerTargetKey(scopeThreadRef(ENVIRONMENT_ID, thread.id)), "manual");
+  await userEvent.click(page.getByTestId("composer-editor").first());
+  return app;
+}
+
+it("[0001 AC-9] keeps an account pick through a failed send, and sends it once", async () => {
+  const thread = threadWithHistory("pick-retry", 1, CLAUDE_MODEL);
+  let hold = true;
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    capabilities: { accountRouter: true },
+    providers: [CLAUDE_PROVIDER],
+    holdCommand: (command) => hold && command.type === "message.dispatch",
+  });
+  await using _app = await openRoutedThread(thread);
+  const editor = page.getByTestId("composer-editor");
+
+  await userEvent.keyboard("First{Enter}");
+  await vi.waitFor(() => expect(sends()).toHaveLength(1));
+  hold = false;
+  await rejectPendingCommand("Not now.");
+  await expect.element(editor).toHaveTextContent("First");
+
+  await userEvent.click(editor);
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(sends()).toHaveLength(2));
+  await expect.element(editor).not.toHaveTextContent("First");
+
+  await userEvent.keyboard("Second{Enter}");
+  await vi.waitFor(() => expect(sends()).toHaveLength(3));
+  expect(sends().map((command) => command.accountPick)).toEqual(["manual", "manual", undefined]);
+});
+
+it("[0001 AC-9] /side sends the account the user picked", async () => {
+  await page.viewport(1400, 900);
+  const thread = threadWithHistory("side-pick", 1, CLAUDE_MODEL);
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    capabilities: { accountRouter: true },
+    providers: [CLAUDE_PROVIDER],
+  });
+  await using _app = await openRoutedThread(thread);
+
+  await insertText("/side what is this?");
+  await userEvent.keyboard("{Enter}");
+
+  await vi.waitFor(() => expect(sends()).toHaveLength(1));
+  expect(sends()[0]?.accountPick).toBe("manual");
+});
+
+it("[0001 AC-9] compacts on the picked account before sending to it", async () => {
+  const history = threadWithHistory("compact-pick", 1, CLAUDE_MODEL);
+  const created = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
+  const thread: FakeThread = {
+    ...history,
+    providerThreads: [
+      {
+        id: ProviderThreadId.make("provider-thread-compact"),
+        driver: ProviderDriverKind.make("claudeAgent"),
+        providerInstanceId: CLAUDE_MODEL.instanceId,
+        providerSessionId: null,
+        appThreadId: history.id,
+        ownerNodeId: null,
+        nativeThreadRef: null,
+        nativeConversationHeadRef: null,
+        status: "idle",
+        firstRunOrdinal: 1,
+        lastRunOrdinal: 1,
+        handoffIds: [],
+        forkedFrom: null,
+        pendingBackgroundTasks: [],
+        contextUsage: { usedTokens: 500_000, maxTokens: 1_000_000 },
+        nativeMetadata: null,
+        goal: null,
+        createdAt: created,
+        updatedAt: created,
+      },
+    ],
+  };
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    capabilities: { accountRouter: true },
+    providers: [CLAUDE_PROVIDER],
+  });
+  await using _app = await openRoutedThread(thread);
+
+  await userEvent.keyboard("Carry on{Enter}");
+
+  await vi.waitFor(() => expect(sends()).toHaveLength(2));
+  expect(sends().map((command) => [command.text, command.accountPick])).toEqual([
+    ["/compact", "manual"],
+    ["Carry on", "manual"],
+  ]);
+});
+
+it("[0001 AC-9] a multiple-model start pins every account the user chose", async () => {
+  using _environment = installFakeEnvironment([], {
+    capabilities: { accountRouter: true, requiredWorktreeBootstrap: true },
+    providers: [CLAUDE_PROVIDER],
+  });
+  using _refs = answerRpc(WS_METHODS.vcsListRefs, () =>
+    Effect.succeed({
+      refs: [{ name: "main", current: true, isDefault: true, worktreePath: null }],
+      isRepo: true,
+      hasPrimaryRemote: false,
+      nextCursor: null,
+      totalCount: 1,
+    }),
+  );
+  using _layoutCommands = answerRpc(WS_METHODS.workspaceLayoutCommands, () =>
+    Effect.succeed({ commands: [] }),
+  );
+  using launch = holdRpc<OrchestrationV2ThreadLaunchInput>(
+    ORCHESTRATION_V2_WS_METHODS.launchThread,
+    Effect.fail(new LaunchRefused()),
+  );
+  const draftId = DraftId.make("draft-multi-pick");
+  const threadId = ThreadId.make("thread-multi-pick");
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+      threadId,
+      branch: "main",
+      envMode: "worktree",
+      workspaceExplicit: true,
+    });
+  appAtomRegistry.set(
+    draftFanoutSelectionsAtom(scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, threadId))),
+    [CLAUDE_MODEL],
+  );
+  await using _app = await openApp(`/draft/${draftId}`);
+  const editor = page.getByTestId("composer-editor");
+  await expect.element(editor).toBeVisible();
+  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+  await userEvent.click(editor);
+  await insertText("Try both");
+  await userEvent.keyboard("{Enter}");
+
+  await vi.waitFor(() => expect(launch.calls, document.body.innerText).toHaveLength(1));
+  expect(launch.calls[0]?.accountPick).toBe("manual");
+  launch.release();
 });

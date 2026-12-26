@@ -25,7 +25,14 @@ import { useRef } from "react";
 
 import { newMessageId, newThreadId, randomUUID } from "~/lib/utils";
 import { requestConfirmDialog } from "../../confirmDialog";
-import { useComposerDraftStore } from "../../composerDraftStore";
+import { composerTargetKey, useComposerDraftStore } from "../../composerDraftStore";
+import {
+  accountPickForDispatch,
+  supportsAccountRouter,
+} from "@t3tools/client-runtime/account-router";
+import { useAccountPickStore } from "../../accountPickStore";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { serverEnvironment } from "../../state/server";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { startPanelOpen, useRightPanelStore } from "../../rightPanelStore";
 import { readThreadShell, waitForThreadShell } from "../../state/entities";
@@ -45,6 +52,16 @@ export type SideChatMessage = Pick<
 
 /** What a new side chat starts with: a message it sends, or a prompt left unsent in its composer. */
 type SideChatStart = { readonly message?: SideChatMessage; readonly draft?: string };
+
+function readAccountPick(threadRef: ScopedThreadRef) {
+  return accountPickForDispatch({
+    supported: supportsAccountRouter(
+      appAtomRegistry.get(serverEnvironment.configValueAtom(threadRef.environmentId))?.environment
+        .capabilities,
+    ),
+    draftPick: useAccountPickStore.getState().picks[composerTargetKey(threadRef)],
+  });
+}
 
 /**
  * Starts side chats from `threadRef`, or offers none when it is null. `open` forks the thread,
@@ -186,6 +203,8 @@ export function useSideChat(input: {
       const messageId = newMessageId();
 
       unconfirmedForks.write(threadRef, { targetThreadId, commandId: turnId, messageId }, turnKey);
+      // The composer's unsent account pick holds for the side chat it starts.
+      const accountPick = readAccountPick(threadRef);
       const turn = await startThreadTurn({
         environmentId: threadRef.environmentId,
         input: {
@@ -193,6 +212,7 @@ export function useSideChat(input: {
           threadId: targetThreadId,
           message: { messageId, role: "user", ...turnMessage },
           ...(modelSelection === undefined ? {} : { modelSelection }),
+          ...(accountPick === undefined ? {} : { accountPick }),
           titleSeed,
           runtimeMode,
           interactionMode: "default",
@@ -212,6 +232,9 @@ export function useSideChat(input: {
     } else {
       const drafts = useComposerDraftStore.getState();
       if (modelSelection !== undefined) drafts.setModelSelection(targetRef, modelSelection);
+      useAccountPickStore
+        .getState()
+        .setPick(composerTargetKey(targetRef), readAccountPick(threadRef));
       if (draft !== undefined) drafts.setPrompt(targetRef, draft);
     }
     openPanel(() => useRightPanelStore.getState().openThread(threadRef, targetThreadId));
