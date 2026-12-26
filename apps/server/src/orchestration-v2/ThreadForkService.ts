@@ -114,11 +114,15 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         rollbackRequestId: _rollbackRequestId,
         // A side chat or a hidden fork joins no group, and no fork does while Thread groups is off.
         group: _group,
+        // A failover chain is the source's own.
+        accountRoute,
         ...inherited
       } = input.sourceProjection.thread;
       const contextThreadId = input.sideChat ? null : sideChatContextThreadId(sourceLineage);
       const targetThread: OrchestrationV2AppThread = {
         ...inherited,
+        // The user's account choice holds for the fork, which has no runs to keep it there.
+        ...(accountRoute?.pinned ? { accountRoute: { pinned: true } } : {}),
         ...(input.group === undefined ? {} : { group: input.group }),
         // PR context follows the conversation; watches and review ownership stay with the source.
         pullRequests: input.sourceProjection.thread.pullRequests?.map(

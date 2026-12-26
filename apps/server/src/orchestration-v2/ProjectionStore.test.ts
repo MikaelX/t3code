@@ -9520,6 +9520,17 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         ],
       );
       assert.equal(candidates[0]!.instanceId, candidates[0]!.modelSelection.instanceId);
+      // Blocks come from the stored failures, so they survive a restart.
+      const failures = yield* store.getAccountUsageFailures({
+        now,
+        instanceIds: [candidates[0]!.instanceId],
+      });
+      assert.isTrue(
+        failures.some(
+          (failure) =>
+            failure.failedAt === DateTime.formatIso(DateTime.subtract(now, { minutes: 5 })),
+        ),
+      );
     }),
   );
 
