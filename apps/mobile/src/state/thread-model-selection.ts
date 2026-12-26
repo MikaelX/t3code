@@ -1,4 +1,3 @@
-import { nextDraftAccountPick } from "@t3tools/client-runtime/account-router";
 import {
   isAtomCommandInterrupted,
   runAtomCommand,
@@ -15,6 +14,7 @@ import { type M, msg } from "gt-react-native";
 import { appAtomRegistry } from "./atom-registry";
 import { activeComposerDraftKey, getQueuedRunEdit, isQueuedRunEditSaving } from "./queued-run-edit";
 import { readEnvironmentScope } from "./session";
+import { modelPickAccountSettings } from "./thread-account-pick";
 import { environmentThreadShells, threadEnvironment } from "./threads";
 import {
   releaseComposerDraftModelSelection,
@@ -48,8 +48,8 @@ export function selectThreadModel(
   )?.providerInstanceId;
   updateComposerDraftSettings(draftKey, {
     modelSelection,
-    ...(threadAccountId ? { threadAccountId } : {}),
-    accountPick: nextDraftAccountPick({
+    ...modelPickAccountSettings({
+      threadAccountId,
       pickedInstanceId: modelSelection.instanceId,
       shownInstanceId:
         (
