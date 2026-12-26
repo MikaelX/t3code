@@ -21,6 +21,21 @@ vi.mock(import("../../state/use-orchestration-command"), async (importOriginal) 
   useOrchestrationCommand: (() => (value: unknown) => mocks.setModelSelection?.(value)) as never,
 }));
 
+vi.mock(import("../../state/server"), async (original) => {
+  const actual = await original();
+  const Atom = await import("effect/reactivity/Atom");
+  const config = Atom.make({ environment: { capabilities: { accountRouter: true } } });
+  const settings = Atom.make(null);
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      configValueAtom: (() => config) as never,
+      settingsValueAtom: (() => settings) as never,
+    },
+  };
+});
+
 vi.mock(import("../../state/threads"), async (original) => {
   const actual = await original();
   return {
@@ -33,7 +48,13 @@ vi.mock(import("../../state/threads"), async (original) => {
 });
 
 import { render } from "../../../test/render";
-import { queuedRunEditDraftId, useComposerDraftStore } from "../../composerDraftStore";
+import { useAccountPickStore } from "../../accountPickStore";
+import { useAccountRouter } from "./useAccountRouter";
+import {
+  composerTargetKey,
+  queuedRunEditDraftId,
+  useComposerDraftStore,
+} from "../../composerDraftStore";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
 import { useComposerSelection } from "./useComposerSelection";
 
@@ -202,4 +223,37 @@ it("keeps a started thread's hidden model when its checked row is picked again",
   for (const [call] of setModelSelection.mock.calls) {
     expect(call).not.toMatchObject({ input: { modelSelection: { model: "gpt-6-astra" } } });
   }
+});
+
+function Routed(props: { threadInstanceId: ProviderInstanceId }) {
+  useAccountRouter({
+    environmentId,
+    target: scopeThreadRef(environmentId, ThreadId.make("routed")),
+    projectId: null,
+    threadId: ThreadId.make("routed"),
+    threadInstanceId: props.threadInstanceId,
+    shownInstanceId: props.threadInstanceId,
+    accountRoute: undefined,
+    linked: false,
+    onSelectAccount: () => {},
+  });
+  return null;
+}
+
+it("[0001 AC-9] drops the draft account and its pick once the thread moves", async () => {
+  const ref = scopeThreadRef(environmentId, ThreadId.make("routed"));
+  const key = composerTargetKey(ref);
+  const draftAccount = () =>
+    useComposerDraftStore.getState().getComposerDraft(ref)?.activeProvider ?? null;
+  const picked = ProviderInstanceId.make("claude_picked");
+  useComposerDraftStore.getState().setModelSelection(ref, createModelSelection(picked, "opus"));
+  useAccountPickStore.getState().setPick(key, "manual");
+
+  const screen = await render(<Routed threadInstanceId={ProviderInstanceId.make("claude_a")} />);
+  expect(draftAccount()).toBe(picked);
+  await screen.rerender(<Routed threadInstanceId={ProviderInstanceId.make("claude_b")} />);
+
+  await vi.waitFor(() => expect(draftAccount()).toBeNull());
+  expect(useAccountPickStore.getState().picks[key]).toBeUndefined();
+  await screen.unmount();
 });

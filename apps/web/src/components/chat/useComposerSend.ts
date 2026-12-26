@@ -1657,6 +1657,15 @@ export function useComposerSend(input: ComposerSendInput) {
         ? (planAdvanceToNextThread(scopeThreadRef(environmentId, threadIdForSend)) ??
           handleNewThreadInActiveProject)
         : null;
+    // The `/compact` turn goes out first, so it must name the same account as the message.
+    const accountPickKey = composerTargetKey(composerDraftTarget);
+    const accountPick = accountPickForDispatch({
+      supported: supportsAccountRouter(
+        appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId))?.environment
+          .capabilities,
+      ),
+      draftPick: useAccountPickStore.getState().picks[accountPickKey],
+    });
     if (failure === null && compactBeforeSend) {
       const compactResult = await startThreadTurn({
         environmentId,
@@ -1670,6 +1679,7 @@ export function useComposerSend(input: ComposerSendInput) {
             idleCompaction: "onReturn",
           },
           modelSelection: ctxSelectedModelSelection,
+          ...(accountPick === undefined ? {} : { accountPick }),
           runtimeMode,
           interactionMode: DEFAULT_INTERACTION_MODE,
           waitForSession: true,
@@ -1738,14 +1748,6 @@ export function useComposerSend(input: ComposerSendInput) {
         baseBranchForWorktree === undefined && !sendQueuesBehindSetup && isCurrentRouteThread()
           ? beginWorktreeSetup({ environmentId, threadId: threadIdForSend }, true)
           : undefined;
-      const accountPickKey = composerTargetKey(composerDraftTarget);
-      const accountPick = accountPickForDispatch({
-        supported: supportsAccountRouter(
-          appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId))?.environment
-            .capabilities,
-        ),
-        draftPick: useAccountPickStore.getState().picks[accountPickKey],
-      });
       const launch = startThreadTurn({
         environmentId,
         input: {

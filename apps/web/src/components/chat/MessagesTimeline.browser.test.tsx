@@ -3280,3 +3280,39 @@ it("fills a secret request field that holds only whitespace from a composer past
   expect(filled).toBe(true);
   expect(input.value).toBe("sk-test-dummy-value");
 });
+
+it("[0001 AC-9] says which account was chosen and why, with and without a handoff", async () => {
+  setup();
+  const now = DateTime.makeUnsafe(CREATED_AT);
+  const route = (instanceId: string, reason: string) => ({ instanceId, reason });
+  const { container } = await renderTimeline(
+    deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: [
+        v2Item("system_notice", {
+          message: "Account chosen",
+          level: "info",
+          updatedAt: now,
+          accountRoutePick: route("claude_work", "manual_order"),
+        }),
+        v2Item("handoff", {
+          position: 1,
+          ordinal: 1,
+          updatedAt: now,
+          fromProviderInstanceIds: ["claude_work"],
+          fromModels: [],
+          toProviderInstanceId: "claude_home",
+          toModel: "claude-opus-4-6",
+          summary: null,
+          accountRoutePick: route("claude_home", "weekly_low"),
+        }),
+      ],
+      optimisticMessages: [],
+    }),
+  );
+  await vi.waitFor(() => {
+    expect(container.textContent).toContain("Using claude_work: next in your account order");
+    expect(container.textContent).toContain(
+      "Using claude_home: the previous account's weekly limit is almost used up",
+    );
+  });
+});

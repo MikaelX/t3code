@@ -358,7 +358,7 @@ function rowRelatedThreads(
 function useAccountRouteLine(entry: TimelineWorkEntry, environmentId: EnvironmentId) {
   const m = useMessages();
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
-  const item = entry.toolData as OrchestrationV2TurnItem | undefined;
+  const item = entry.projectedItem?.item;
   const pick = item?.type === "system_notice" ? item.accountRoutePick : undefined;
   if (pick === undefined) return entry;
   const instance = settings?.providerInstances[pick.instanceId];
