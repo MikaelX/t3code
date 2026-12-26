@@ -1539,3 +1539,107 @@ it.effect(
       );
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
+
+it.effect("never sends the guest the thread's account router state or route reason", () =>
+  Effect.gen(function* () {
+    const { orchestrator, guestShares, credential } = yield* shareThread;
+    const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
+    const runId = yield* ownerRun;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const { thread } = yield* orchestrator.getThreadProjection(threadId);
+    const accountRoute = { pinned: true, failoverRunId: runId, failoverTried: [instanceId] };
+    const envelope = { threadId, occurredAt: now };
+    const routed = (label: string) => ({
+      ...envelope,
+      id: EventId.make(`event:route:${label}`),
+      type: "thread.metadata-updated" as const,
+      payload: { ...thread, accountRoute },
+    });
+    const item = (id: string, ordinal: number, payload: object) => ({
+      ...envelope,
+      id: EventId.make(`event:${id}`),
+      type: "turn-item.updated" as const,
+      driver: ProviderDriverKind.make("codex"),
+      providerInstanceId: instanceId,
+      payload: {
+        threadId,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        id: TurnItemId.make(id),
+        ordinal,
+        title: null,
+        status: "completed" as const,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        ...payload,
+      } as OrchestrationV2TurnItem,
+    });
+    const notice = (id: string, ordinal: number) =>
+      item(id, ordinal, {
+        type: "system_notice",
+        message: "The account router chose the account for this run.",
+        accountRoutePick: { instanceId, reason: "usage_limit_failure" },
+      });
+    // One notice falls off the snapshot into history; one is inside it.
+    yield* eventSink.write({
+      events: [
+        routed("before"),
+        notice("item:route-old", 1),
+        ...Array.from({ length: 30 }, (_, index) =>
+          item(`item:ask-${index}`, index + 2, {
+            type: "user_message",
+            messageId: MessageId.make(`item:ask-${index}`),
+            text: `Ask ${index}`,
+            createdBy: "user",
+            creationSource: "web",
+            inputIntent: "turn_start",
+            attachments: [],
+          }),
+        ),
+        notice("item:route-recent", 40),
+      ],
+    });
+
+    const events = yield* guestShares.stream(session);
+    yield* eventSink.write({ events: [routed("live"), notice("item:route-live", 41)] });
+    const [, first] = Array.from(
+      yield* Stream.runCollect(Stream.take(yield* guestShares.stream(session), 2)),
+    );
+    if (first?.type !== "thread" || first.item.kind !== "snapshot") {
+      return assert.fail("Expected the thread snapshot.");
+    }
+    const opening = first.item;
+    let cursor = opening.historyCursor ?? null;
+    const pages: Array<unknown> = [];
+    while (cursor !== null) {
+      const page = yield* guestShares.history(session, cursor);
+      pages.push(page);
+      cursor = page.hasMoreHistory ? page.nextCursor : null;
+    }
+    const older = JSON.stringify(pages);
+    assert.include(older, "item:route-old");
+    assert.notInclude(older, "accountRoute");
+
+    const detail = JSON.stringify(yield* guestShares.item(session, "item:route-old"));
+    assert.notInclude(detail, "accountRoute");
+
+    yield* orchestrator.dispatch({
+      type: "thread.guest-share.close",
+      commandId: CommandId.make("close-after-route"),
+      threadId,
+    });
+    const received = Array.from(yield* Stream.runCollect(events));
+    const sent = JSON.stringify(received);
+    assert.include(sent, "item:route-recent");
+    assert.include(sent, "item:route-live");
+    assert.include(sent, "thread.metadata-updated");
+    assert.notInclude(sent, "accountRoute");
+    assert.notInclude(sent, "usage_limit_failure");
+  }).pipe(Effect.provide(layerTest)),
+);

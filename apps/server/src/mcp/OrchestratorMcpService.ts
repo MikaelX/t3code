@@ -1114,6 +1114,10 @@ function backgroundTaskDescription(description: string): string {
   return `${graphemePrefix(description, DEFAULT_THREAD_ITEM_MAX_CHARS - 3).trimEnd()}...`;
 }
 
+/** Only an instance the caller named pins the thread; an inherited or resolved one does not. */
+const accountNamed = (target: OrchestratorMcpTarget | undefined): { accountNamed?: true } =>
+  target?.providerInstanceId === undefined ? {} : { accountNamed: true };
+
 // Provider-internal links (parentTaskId, providerInstanceId) stay out of agent results.
 function threadBackgroundWork(
   thread: Pick<OrchestrationV2ThreadShell, "blockedOnThreadWait" | "pendingBackgroundTasks">,
@@ -3720,6 +3724,7 @@ const make = Effect.gen(function* () {
               task: taskPrompt(input),
               ...(title === undefined ? {} : { title }),
               modelSelection: target.modelSelection,
+              ...accountNamed(input.target),
               runtimeMode,
               interactionMode,
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
@@ -4098,6 +4103,7 @@ const make = Effect.gen(function* () {
                   title,
                   ...(request.title?.trim() ? { titleRenamed: true } : {}),
                   modelSelection: target.modelSelection,
+                  ...accountNamed(request.target),
                   runtimeMode,
                   interactionMode,
                   branch: parent.thread.branch,
@@ -4144,6 +4150,7 @@ const make = Effect.gen(function* () {
                     }),
                     threadId,
                     modelSelection: resolvedModelSelection,
+                    ...accountNamed(request.target),
                     dispatchMode: { type: "start_immediately" },
                   })
                   .pipe(

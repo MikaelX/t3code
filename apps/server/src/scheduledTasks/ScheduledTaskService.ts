@@ -1748,6 +1748,9 @@ export const layer = Layer.effect(
                       title: active.title,
                       titleRenamed: true,
                       modelSelection: active.modelSelection,
+                      // `schedule_task` takes no model, so its selection is only inherited. A
+                      // client saves the task under its own source, with the account it chose.
+                      ...(active.creationSource === "mcp" ? {} : { accountNamed: true as const }),
                       runtimeMode: active.runtimeMode,
                       interactionMode: active.interactionMode,
                       workspaceStrategy,

@@ -5316,9 +5316,9 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent steps", (it) => {
         slashCommands: [],
         skills: [],
       };
-      const turn = yield* Effect.gen(function* () {
+      const [turn, named] = yield* Effect.gen(function* () {
         const agents = yield* WorkflowAgents;
-        return yield* agents.start({
+        const step = {
           key: "workflow-hidden-default/step/0",
           origin: { runId: "workflow-hidden-default", workflow: "hidden", step: "step" },
           title: "Step",
@@ -5328,7 +5328,15 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent steps", (it) => {
           project: projectId,
           environment: undefined,
           thread: undefined,
-        });
+        };
+        return yield* Effect.all([
+          agents.start(step),
+          agents.start({
+            ...step,
+            key: "workflow-hidden-default/named/0",
+            model: { instanceId, model: "shown" },
+          }),
+        ]);
       }).pipe(
         Effect.provide(
           WorkflowAgentThreads.layer.pipe(
@@ -5356,6 +5364,10 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent steps", (it) => {
       );
       const { thread } = yield* orchestrator.getThreadProjection(ThreadId.make(turn.threadId));
       assert.deepEqual(thread.modelSelection, { instanceId, model: "shown" });
+      // A step that gives a model names its account and is pinned; a default is not.
+      assert.isUndefined(thread.accountRoute);
+      const pinned = yield* orchestrator.getThreadProjection(ThreadId.make(named.threadId));
+      assert.deepEqual(pinned.thread.accountRoute, { pinned: true });
     }),
   );
 

@@ -3230,6 +3230,20 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           assert.equal(child.providerInstanceId, selection.instanceId);
           assert.equal(child.model, selection.model);
           assert.deepEqual(yield* service.createThreads(scope, request), first);
+          assert.isUndefined(
+            (yield* orchestrator.getThreadProjection(child.threadId)).thread.accountRoute,
+          );
+          const named = yield* service.createThreads(scope, {
+            threads: [
+              { target: { providerInstanceId: selection.instanceId, model }, prompt: "Go." },
+            ],
+            clientRequestId: "named",
+          });
+          assert.deepEqual(
+            (yield* orchestrator.getThreadProjection(named.threads[0]!.threadId)).thread
+              .accountRoute,
+            { pinned: true },
+          );
 
           // The creation receipt exists, but this prompt has not been accepted yet.
           const withPrompt = {
@@ -3644,6 +3658,13 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
               };
             };
             assert.equal(request.type, "delegated_task.request", testCase.name);
+            // Only a named instance pins; a driver-only or inherited choice does not.
+            assert.equal(
+              (request as { accountNamed?: true }).accountNamed,
+              testCase.explicit ? true : undefined,
+              testCase.name,
+            );
+            assert.notProperty(request, "accountPick", testCase.name);
             assert.equal(
               request.modelSelection.instanceId,
               testCase.selectedInstanceId,
