@@ -204,6 +204,22 @@ export function isStaleDraftAccount(input: {
   );
 }
 
+/**
+ * The thread account to store with the draft from now on. A thread seen on the draft's account
+ * renews it, so a later move away drops the draft instead of switching back. A send that fails
+ * moves nothing, so the pick stays.
+ */
+export function renewedDraftThreadAccount(input: {
+  readonly draftThreadInstanceId: ProviderInstanceId | null | undefined;
+  readonly threadInstanceId: ProviderInstanceId | null;
+  readonly draftInstanceId: ProviderInstanceId | null;
+}): ProviderInstanceId | null | undefined {
+  const { draftThreadInstanceId, threadInstanceId, draftInstanceId } = input;
+  return draftThreadInstanceId && threadInstanceId !== null && draftInstanceId === threadInstanceId
+    ? threadInstanceId
+    : draftThreadInstanceId;
+}
+
 /** Why the router chose `account`, the account's display name. */
 export function accountRouteReasonLabel(
   reason: OrchestrationV2AccountRouteReason,

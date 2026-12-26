@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   accountAutoOption,
   isStaleDraftAccount,
+  renewedDraftThreadAccount,
   supportsAccountRouter,
 } from "@t3tools/client-runtime/account-router";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -43,13 +44,23 @@ export function useAccountRouter(input: {
     seen.current = { threadId, instanceId: threadInstanceId };
     const store = useComposerDraftStore.getState();
     const draftInstanceId = store.getComposerDraft(target)?.activeProvider ?? null;
+    const draftThreadInstanceId = useAccountPickStore.getState().threadAccounts[key];
     const stale = isStaleDraftAccount({
       previousThreadInstanceId: previous,
-      draftThreadInstanceId: useAccountPickStore.getState().threadAccounts[key],
+      draftThreadInstanceId,
       threadInstanceId,
       draftInstanceId,
     });
-    if (!supported || !stale) return;
+    if (!supported) return;
+    if (!stale) {
+      const renewed = renewedDraftThreadAccount({
+        draftThreadInstanceId,
+        threadInstanceId,
+        draftInstanceId,
+      });
+      if (renewed) useAccountPickStore.getState().setThreadAccount(key, renewed);
+      return;
+    }
     store.dropDraftAccount(target);
     useAccountPickStore.getState().setPick(key, undefined);
     useAccountPickStore.getState().setThreadAccount(key, null);

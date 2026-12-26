@@ -1,5 +1,9 @@
 /** How the composer's pending account choice moves with its model pick and its sends. */
-import { isStaleDraftAccount, nextDraftAccountPick } from "@t3tools/client-runtime/account-router";
+import {
+  isStaleDraftAccount,
+  nextDraftAccountPick,
+  renewedDraftThreadAccount,
+} from "@t3tools/client-runtime/account-router";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2AccountPick } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -57,13 +61,17 @@ export function withoutStaleAccount<Draft extends AccountDraft>(
   previousThreadInstanceId: ProviderInstanceId | null,
   threadInstanceId: ProviderInstanceId | null,
 ): Draft {
-  const stale = isStaleDraftAccount({
-    previousThreadInstanceId,
+  const account = {
     draftThreadInstanceId: draft.threadAccountId,
     threadInstanceId,
     draftInstanceId: draft.modelSelection?.instanceId ?? null,
-  });
-  if (!stale) return draft;
+  };
+  if (!isStaleDraftAccount({ ...account, previousThreadInstanceId })) {
+    const renewed = renewedDraftThreadAccount(account);
+    return renewed && renewed !== draft.threadAccountId
+      ? { ...draft, threadAccountId: renewed }
+      : draft;
+  }
   const { modelSelection: _, accountPick: __, threadAccountId: ___, ...rest } = draft;
   return rest as Draft;
 }

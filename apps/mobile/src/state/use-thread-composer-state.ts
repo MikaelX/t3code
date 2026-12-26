@@ -1,6 +1,7 @@
 import {
   accountPickForDispatch,
   isStaleDraftAccount,
+  renewedDraftThreadAccount,
   supportsAccountRouter,
 } from "@t3tools/client-runtime/account-router";
 import type { OrchestrationV2AccountPick } from "@t3tools/contracts/orchestrationV2";
@@ -420,13 +421,15 @@ export function useThreadComposerState(input: {
         : null;
     seenAccountRef.current = { threadKey: selectedThreadKey, instanceId: threadInstanceId };
     if (!accountRouterSupported || selectedThreadKey === null) return;
+    // A dependency, because stored drafts may load after the thread is on screen.
+    const draftThreadInstanceId = threadDraftSettings.threadAccountId;
+    const draftInstanceId =
+      getComposerDraftSnapshot(selectedThreadKey).modelSelection?.instanceId ?? null;
     const stale = isStaleDraftAccount({
       previousThreadInstanceId: previous,
-      // A dependency, because stored drafts may load after the thread is on screen.
-      draftThreadInstanceId: threadDraftSettings.threadAccountId,
+      draftThreadInstanceId,
       threadInstanceId,
-      draftInstanceId:
-        getComposerDraftSnapshot(selectedThreadKey).modelSelection?.instanceId ?? null,
+      draftInstanceId,
     });
     if (stale) {
       updateComposerDraftSettings(selectedThreadKey, {
@@ -434,6 +437,15 @@ export function useThreadComposerState(input: {
         accountPick: undefined,
         threadAccountId: undefined,
       });
+      return;
+    }
+    const renewed = renewedDraftThreadAccount({
+      draftThreadInstanceId,
+      threadInstanceId,
+      draftInstanceId,
+    });
+    if (renewed && renewed !== draftThreadInstanceId) {
+      updateComposerDraftSettings(selectedThreadKey, { threadAccountId: renewed });
     }
   }, [
     accountRouterSupported,

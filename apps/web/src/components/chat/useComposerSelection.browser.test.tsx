@@ -49,6 +49,10 @@ vi.mock(import("../../state/threads"), async (original) => {
 
 import { render } from "../../../test/render";
 import { useAccountPickStore } from "../../accountPickStore";
+import { deriveProviderInstanceEntries } from "../../providerInstances";
+import { AccountAutoContext } from "./accountAuto";
+import { readAccountPick } from "./accountPickSend";
+import { ComposerModelPicker } from "./ComposerFooterControls";
 import { useAccountRouter } from "./useAccountRouter";
 import {
   composerTargetKey,
@@ -256,4 +260,105 @@ it("[0001 AC-9] drops the draft account and its pick once the thread moves", asy
   await vi.waitFor(() => expect(draftAccount()).toBeNull());
   expect(useAccountPickStore.getState().picks[key]).toBeUndefined();
   await screen.unmount();
+});
+
+function ComposerPick({ thread }: { thread: EnvironmentThreadShell }) {
+  const { onProviderModelSelectStable } = useComposerSelection({
+    environmentId,
+    composerDraftTarget: scopeThreadRef(environmentId, thread.id),
+    draftThread: null,
+    activeThread: thread,
+    activeRuntime: null,
+    activeProjectSettings: { settings: { newWorktreesStartFromOrigin: false } },
+    settings: DEFAULT_UNIFIED_SETTINGS,
+    providerStatuses: providers,
+    lockedProvider: null,
+    supportsProviderSwitchingViaHandoff: true,
+    multipleModelSelections: null,
+    runtimeMode: "full-access",
+    isLocalDraftThread: false,
+    canOverrideServerThreadEnvMode: false,
+    setPendingServerThreadEnvModeEntry: () => {},
+    setPendingServerThreadStartFromOriginByThreadId: () => {},
+    scheduleComposerFocus: () => {},
+  });
+  return (
+    <ComposerModelPicker
+      environmentId={null}
+      activeInstanceId={cursor}
+      model={stored.model}
+      lockedProvider={null}
+      instanceEntries={deriveProviderInstanceEntries(providers)}
+      keybindings={[]}
+      modelOptionsByInstance={new Map([[cursor, [{ slug: "auto-smart", name: "Smart model" }]]])}
+      triggerAriaLabel="Choose model"
+      multipleModelsEnabled={false}
+      multipleModelSelections={null}
+      onMultipleModelSelectionsChange={() => {}}
+      selectedModelSelection={stored}
+      onProviderModelSelect={onProviderModelSelectStable}
+    />
+  );
+}
+
+it("[0001 AC-9] sends the pin of the shown account chosen through the composer's picker", async () => {
+  const { setModelSelection } = setup();
+  setModelSelection.mockResolvedValue(AsyncResult.success(undefined));
+  const thread = cursorThread("thread-composer-pin");
+  const threadRef = scopeThreadRef(environmentId, thread.id);
+  appAtomRegistry.set(shellAtom(thread.id), thread);
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <AccountAutoContext value={{ selected: true, onSelect: () => undefined }}>
+        <ComposerPick thread={thread} />
+      </AccountAutoContext>
+    </AppAtomRegistryProvider>,
+  );
+  expect(readAccountPick(threadRef)).toBeUndefined();
+  await page.getByRole("button", { name: "Choose model" }).click();
+  await expect.element(page.getByPlaceholder("Search models...")).toBeVisible();
+  await page.getByRole("button", { name: /^Grok Build/ }).click();
+  await page.getByRole("option", { name: /Smart model/ }).click();
+  await vi.waitFor(() => expect(readAccountPick(threadRef)).toBe("manual"));
+});
+
+function RoutedThread(props: { id: ThreadId; instanceId: ProviderInstanceId }) {
+  useAccountRouter({
+    environmentId,
+    target: scopeThreadRef(environmentId, props.id),
+    projectId: null,
+    threadId: props.id,
+    threadInstanceId: props.instanceId,
+    shownInstanceId: props.instanceId,
+    accountRoute: undefined,
+    linked: false,
+    onSelectAccount: () => {},
+  });
+  return null;
+}
+
+it("drops a sent account once the thread moves back, even after leaving it", async () => {
+  const id = ThreadId.make("thread-sent-account");
+  const threadRef = scopeThreadRef(environmentId, id);
+  const key = composerTargetKey(threadRef);
+  const work = ProviderInstanceId.make("work");
+  useComposerDraftStore
+    .getState()
+    .setModelSelection(threadRef, createModelSelection(work, "opus"), { explicit: true });
+  useAccountPickStore.getState().setThreadAccount(key, cursor);
+  const view = (instanceId: ProviderInstanceId) => (
+    <AppAtomRegistryProvider>
+      <RoutedThread id={id} instanceId={instanceId} />
+    </AppAtomRegistryProvider>
+  );
+  // The send moves the thread to the picked account.
+  const screen = await render(view(cursor));
+  await screen.rerender(view(work));
+  await screen.unmount();
+  await using _again = await render(view(cursor));
+  await vi.waitFor(() =>
+    expect(
+      useComposerDraftStore.getState().getComposerDraft(threadRef)?.activeProvider ?? null,
+    ).toBeNull(),
+  );
 });
