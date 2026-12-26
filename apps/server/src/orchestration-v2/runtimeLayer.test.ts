@@ -7252,7 +7252,16 @@ const claudeSelection = (instanceId: ProviderInstanceId) => ({
 let routerSlot = 0;
 const setup = (
   key: string,
-  create: { readonly accountNamed?: true; readonly accountPick?: "manual" } = {},
+  create: {
+    readonly accountNamed?: true;
+    readonly accountPick?: "manual";
+    readonly modelSelection?: ModelSelection;
+    readonly initialMessage?: {
+      readonly messageId: MessageId;
+      readonly text: string;
+      readonly attachments: [];
+    };
+  } = {},
 ) =>
   Effect.gen(function* () {
     yield* TestClock.setTime((routerSlot += 1) * 70 * 60_000);
@@ -7320,9 +7329,10 @@ const setup = (
         return yield* orchestrator.getThreadProjection(threadId);
       });
     /** Ends the latest run so the thread is idle; optionally on a usage limit. */
-    const finish = (usageLimit = false, noReset = false, resetMinutes = 1) =>
+    const finish = (usageLimit = false, noReset = false, resetMinutes = 1, runId?: RunId) =>
       Effect.gen(function* () {
-        const run = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+        const { runs } = yield* orchestrator.getThreadProjection(threadId);
+        const run = runId === undefined ? runs.at(-1)! : runs.find((entry) => entry.id === runId)!;
         const now = yield* DateTime.now;
         finished += 1;
         yield* events.write({
@@ -7950,6 +7960,72 @@ it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
       // A new message clears the chain.
       const next = yield* thread.send();
       assert.isUndefined(next.thread.accountRoute?.failoverTried);
+    }),
+  );
+  const codexDraft = {
+    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+  };
+
+  it.effect("0001 AC-3 a thread drafted on another driver is routed when it asks for Claude", () =>
+    Effect.gen(function* () {
+      const first = yield* setup("codex-first", codexDraft);
+      const sent = yield* first.send({ instanceId: claudeInstanceId });
+      assert.equal(sent.thread.providerInstanceId, claudeSecondInstanceId);
+      assert.equal(sent.runs[0]?.providerInstanceId, claudeSecondInstanceId);
+      assert.deepEqual(picks(sent), [
+        {
+          type: "system_notice",
+          instanceId: claudeSecondInstanceId,
+          reason: "soonest_weekly_reset",
+        },
+      ]);
+      const later = yield* setup("codex-later", codexDraft);
+      yield* later.send();
+      yield* later.finish();
+      const moved = yield* later.send({ instanceId: claudeInstanceId });
+      assert.equal(moved.runs.at(-1)?.providerInstanceId, claudeSecondInstanceId);
+      assert.equal(picks(moved).at(-1)?.reason, "soonest_weekly_reset");
+      const manual = yield* setup("codex-manual", codexDraft);
+      const picked = yield* manual.send({ instanceId: claudeInstanceId, accountPick: "manual" });
+      assert.equal(picked.runs[0]?.providerInstanceId, claudeInstanceId);
+      assert.deepEqual(picks(picked), []);
+    }),
+  );
+
+  it.effect("0001 AC-3 a launched thread with its first message records the reason", () =>
+    Effect.gen(function* () {
+      const thread = yield* setup("launched", {
+        initialMessage: {
+          messageId: MessageId.make("router:launched-message"),
+          text: "Start.",
+          attachments: [],
+        },
+      });
+      const projection = yield* thread.orchestrator.getThreadProjection(thread.threadId);
+      assert.equal(projection.runs[0]?.providerInstanceId, claudeSecondInstanceId);
+      assert.equal(picks(projection)[0]?.reason, "soonest_weekly_reset");
+    }),
+  );
+
+  it.effect("0001 AC-3 a thread running on an account outside the pool is not ranked", () =>
+    Effect.gen(function* () {
+      const thread = yield* setup("outside");
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* settings.updateSettings({
+        providerInstances: {
+          [claudeInstanceId]: { driver: claudeDriver },
+          [claudeSecondInstanceId]: { driver: claudeDriver, useInAccountRouter: true },
+          [ProviderInstanceId.make("claude_third")]: {
+            driver: claudeDriver,
+            useInAccountRouter: true,
+          },
+        },
+      });
+      yield* thread.send();
+      yield* thread.finish();
+      const sent = yield* thread.send({ instanceId: claudeSecondInstanceId });
+      assert.equal(sent.runs.at(-1)?.providerInstanceId, claudeSecondInstanceId);
+      assert.deepEqual(picks(sent), []);
     }),
   );
 });

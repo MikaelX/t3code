@@ -2281,16 +2281,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...(route?.failoverRunId === undefined ? {} : { failoverRunId: route.failoverRunId }),
           };
     const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
-    const pool = accountRouterPool({
-      settings,
-      projectId: thread.projectId,
-      threadInstanceId: thread.providerInstanceId,
-      linked: thread.linkOrigin !== undefined,
-    });
+    const selection = command.modelSelection ?? thread.modelSelection;
+    const poolOf = (threadInstanceId: ProviderInstanceId) =>
+      accountRouterPool({
+        settings,
+        projectId: thread.projectId,
+        threadInstanceId,
+        linked: thread.linkOrigin !== undefined,
+      });
+    let pool = poolOf(thread.providerInstanceId);
+    // A draft made on another account asks for an opted-in one: the thread enters the pool
+    // there. A thread already running on Claude keeps out, as a client can resend an old draft.
+    let entering = false;
+    if (pool.length === 0 && selection.instanceId !== thread.providerInstanceId) {
+      const current = yield* providerAdapters.get(thread.providerInstanceId).pipe(Effect.option);
+      if (
+        projection.runs.length === 0 ||
+        (Option.isSome(current) && current.value.driver !== "claudeAgent")
+      ) {
+        pool = poolOf(selection.instanceId);
+        entering = pool.length > 0;
+      }
+    }
     if (pool.length === 0 || Option.isNone(providerRegistry)) {
       return { ...unchanged, accountRoute };
     }
-    const selection = command.modelSelection ?? thread.modelSelection;
+    const anchorInstanceId = entering ? selection.instanceId : thread.providerInstanceId;
     const adapter = yield* providerAdapters.get(selection.instanceId).pipe(Effect.option);
     const now = yield* DateTime.now;
     const providers = yield* providerRegistry.value.getProviders;
@@ -2299,13 +2315,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .pipe(mapDispatchError(command));
     const decided = decideDispatchAccount({
       pool,
-      threadInstanceId: thread.providerInstanceId,
+      threadInstanceId: anchorInstanceId,
       requestedInstanceId: selection.instanceId,
       requestedIsClaude: Option.isSome(adapter) && adapter.value.driver === "claudeAgent",
       route: accountRoute ?? route,
       pick: userPick,
       named,
-      hasRuns: projection.runs.length > 0,
+      // An entering thread has no account to keep, so the whole pool is ranked.
+      hasRuns: !entering && projection.runs.length > 0,
       busy: projection.runs.some((run) => isActiveRun(run) || run.status === "queued"),
       model: selection.model,
       providers,
@@ -2349,7 +2366,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             return {
               command: {
                 ...command,
-                modelSelection: { ...selection, instanceId: thread.providerInstanceId },
+                modelSelection: { ...selection, instanceId: anchorInstanceId },
               },
               accountRoute,
               pick: null,
