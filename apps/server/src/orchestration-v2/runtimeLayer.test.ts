@@ -67,6 +67,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
@@ -7217,16 +7218,28 @@ const routerSnapshot = (
     ],
   },
 });
+/** Publish here to report a usage change, as a refresh does. */
+let routerProviderChanges: PubSub.PubSub<ReadonlyArray<ServerProvider>>;
+const routerResetsAt = new Map<ProviderInstanceId, string>();
 const layerRouterProviders = Layer.effect(
   ProviderRegistry.ProviderRegistry,
-  Effect.map(ProviderRegistry.ProviderRegistry, (registry) => ({
-    ...registry,
-    // Usage read just now, as after a turn.
-    getProviders: Effect.map(Effect.map(DateTime.now, DateTime.formatIso), (now) => [
-      routerSnapshot(claudeInstanceId, "1970-01-05T00:00:00.000Z", now),
-      routerSnapshot(claudeSecondInstanceId, "1970-01-03T00:00:00.000Z", now),
-    ]),
-  })),
+  Effect.gen(function* () {
+    const registry = yield* ProviderRegistry.ProviderRegistry;
+    routerProviderChanges = yield* PubSub.unbounded<ReadonlyArray<ServerProvider>>();
+    return {
+      ...registry,
+      streamChanges: Stream.fromPubSub(routerProviderChanges),
+      // Usage read just now, as after a turn.
+      getProviders: Effect.map(Effect.map(DateTime.now, DateTime.formatIso), (now) => [
+        routerSnapshot(
+          claudeInstanceId,
+          routerResetsAt.get(claudeInstanceId) ?? "1970-01-05T00:00:00.000Z",
+          now,
+        ),
+        routerSnapshot(claudeSecondInstanceId, "1970-01-03T00:00:00.000Z", now),
+      ]),
+    };
+  }),
 ).pipe(Layer.provide(ProviderRegistry.layerEmpty));
 const layerRouterTestWith = (layerRegistry: typeof layerTestProviderInstanceRegistry) =>
   Layer.mergeAll(RuntimeLayer.layer, RuntimeLayer.layerEventSink).pipe(
@@ -7266,6 +7279,7 @@ const setup = (
   Effect.gen(function* () {
     yield* TestClock.setTime((routerSlot += 1) * 70 * 60_000);
     routerUsedPercent.clear();
+    routerResetsAt.clear();
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const events = yield* EventSink.EventSinkV2;
     const settings = yield* ServerSettings.ServerSettingsService;
@@ -8072,6 +8086,46 @@ it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
         const next = yield* thread.orchestrator.getThreadProjection(thread.threadId);
         assert.notEqual(next.runs.find((run) => run.id === queued[0]!.id)?.status, "queued");
         assert.equal(next.runs.find((run) => run.id === queued[1]!.id)?.status, "queued");
+      }),
+  );
+
+  /** Lets the worker's forked subscriptions read what was published. */
+  const settle = Effect.forEach(Array.from({ length: 200 }), () => Effect.yieldNow, {
+    discard: true,
+  });
+
+  it.effect.each([{ source: "a usage refresh" }, { source: "a window reset" }])(
+    "0001 AC-5 a limited thread moves as soon as $source frees a target",
+    ({ source }) =>
+      Effect.gen(function* () {
+        const thread = yield* setup(`wake-${source}`);
+        const sweep = yield* makeSweep;
+        yield* thread.send();
+        yield* thread.finish(true, true);
+        const now = yield* DateTime.now;
+        routerUsedPercent.set(claudeInstanceId, 99);
+        if (source === "a window reset") {
+          routerResetsAt.set(
+            claudeInstanceId,
+            DateTime.formatIso(DateTime.add(now, { minutes: 3 })),
+          );
+        }
+        const attempts = () =>
+          sweep.attempts.filter((attempt) => attempt.threadId === thread.threadId).length;
+        for (let tick = 0; tick < 3; tick += 1) {
+          yield* settle;
+          yield* sweep.run;
+        }
+        assert.equal(attempts(), 0);
+        if (source === "a window reset") {
+          yield* TestClock.adjust("4 minutes");
+        } else {
+          routerUsedPercent.set(claudeInstanceId, 10);
+          yield* PubSub.publish(routerProviderChanges, []);
+          yield* settle;
+        }
+        yield* sweep.run;
+        assert.equal(attempts(), 1);
       }),
   );
 });

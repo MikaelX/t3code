@@ -36,6 +36,8 @@ const makeSweep = Effect.gen(function* () {
   // Optional: without provider snapshots the account router stays off.
   const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const due = DueHint.make();
+  // A limited thread waits for a target, so a usage refresh can give it one.
+  let awaitingTarget = false;
 
   /**
    * Continues limited threads on another account. Returns the threads normal
@@ -49,11 +51,15 @@ const makeSweep = Effect.gen(function* () {
     const optedIn = (
       Object.keys(preferences.providerInstances) as Array<ProviderInstanceId>
     ).filter((id) => preferences.providerInstances[id]?.useInAccountRouter === true);
-    if (optedIn.length < 2 || Option.isNone(providerRegistry)) {
+    const candidates =
+      optedIn.length < 2 || Option.isNone(providerRegistry)
+        ? []
+        : yield* projections.getAccountFailoverCandidates({ now });
+    // Set before the snapshots are read, so a refresh in between still wakes the worker.
+    awaitingTarget = candidates.length > 0;
+    if (candidates.length === 0 || Option.isNone(providerRegistry)) {
       return { handled, wakeAt: Infinity };
     }
-    const candidates = yield* projections.getAccountFailoverCandidates({ now });
-    if (candidates.length === 0) return { handled, wakeAt: Infinity };
     const nowMs = DateTime.toEpochMillis(now);
     const providers = yield* providerRegistry.value.getProviders;
     const failures = yield* projections.getAccountUsageFailures({ now, instanceIds: optedIn });
@@ -61,6 +67,16 @@ const makeSweep = Effect.gen(function* () {
     // One per target and sweep, so the next one sees its updated usage and blocks.
     const targets = new Set<ProviderInstanceId>();
     let wakeAt = Infinity;
+    let withoutTarget = false;
+    // The end of a block or of a usage window can give a waiting thread a target.
+    const nextFree = Math.min(
+      ...blocks.map((block) => block.until),
+      ...providers
+        .filter((provider) => optedIn.includes(provider.instanceId))
+        .flatMap((provider) => provider.usageLimits?.windows ?? [])
+        .map((window) => Date.parse(window.resetsAt ?? ""))
+        .filter((reset) => reset > nowMs),
+    );
     for (const candidate of candidates) {
       const command = failoverCommand(candidate, {
         settings: preferences,
@@ -70,8 +86,8 @@ const makeSweep = Effect.gen(function* () {
         now: nowMs,
       });
       if (command === null) {
-        // The end of a block can give this thread a target.
-        wakeAt = Math.min(wakeAt, ...blocks.map((block) => block.until));
+        withoutTarget = true;
+        wakeAt = nextFree;
         continue;
       }
       handled.add(candidate.threadId);
@@ -105,9 +121,17 @@ const makeSweep = Effect.gen(function* () {
         ),
       );
     }
+    awaitingTarget = withoutTarget;
     return { handled, wakeAt };
   });
 
+  if (Option.isSome(providerRegistry)) {
+    yield* forkParked(
+      Stream.runForEach(providerRegistry.value.streamChanges, () =>
+        awaitingTarget ? due.invalidate : Effect.void,
+      ),
+    );
+  }
   yield* forkParked(
     Stream.runForEach(orchestrator.streamReactorEvents("withTurnItems"), (event) =>
       affectsLimitRecovery(event) ? due.invalidate : Effect.void,
