@@ -27,6 +27,7 @@ import type { AcpRegistryUrlAuthAction } from "@t3tools/contracts/acpRegistry";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import {
+  withUseInAccountRouter,
   isProviderDriverKind,
   type ProviderInstanceConfig,
   type ProviderInstanceEnvironmentVariable,
@@ -212,7 +213,9 @@ export function ProviderInstanceDetail({
   onFavoriteModelsChange,
   onToggleFavorite,
   onModelOrderChange,
+  supportsAccountRouter,
 }: {
+  readonly supportsAccountRouter: boolean;
   readonly environmentId: EnvironmentId;
   readonly instanceId: ProviderInstanceId;
   readonly instance: ProviderInstanceConfig;
@@ -301,6 +304,7 @@ export function ProviderInstanceDetail({
     onUpdate(withProviderEnvironment(instance, environment));
   const nameSave = useSaveFeedback();
   const usageSave = useSaveFeedback();
+  const routerSave = useSaveFeedback();
   const accountRows = account({
     signInKey: signInKey && { ...signInKey, onUse: () => setEnteringKey(true) },
     keyRow:
@@ -603,6 +607,29 @@ export function ProviderInstanceDetail({
               environmentId={environmentId}
             />
           </div>
+        ) : null}
+        {supportsAccountRouter && instance.driver === "claudeAgent" ? (
+          <SettingsRow
+            title={
+              <>
+                <T>Use in account router</T>
+                <SaveMark status={routerSave.status} />
+              </>
+            }
+            description={gt`With two or more accounts on, a thread moves to another one when its account cannot work.`}
+            control={
+              <Switch
+                checked={instance.useInAccountRouter === true}
+                disabled={readOnly || !canWriteSettings}
+                onCheckedChange={(checked) =>
+                  routerSave.track(
+                    onUpdate(withUseInAccountRouter(instance, instance.driver, checked)),
+                  )
+                }
+                aria-label={gt`Use ${{ provider: name }} in account router`}
+              />
+            }
+          />
         ) : null}
         {readsUsage ? (
           <SettingsRow

@@ -114,9 +114,9 @@ describe("account router state", () => {
     const shown = { shownInstanceId: id("work") };
     expect(nextDraftAccountPick({ ...shown, pickedInstanceId: id("home") })).toBe("manual");
     expect(nextDraftAccountPick({ ...shown, pickedInstanceId: id("work") })).toBeUndefined();
-    expect(
-      nextDraftAccountPick({ ...shown, pickedInstanceId: id("work"), previous: "auto" }),
-    ).toBe("auto");
+    expect(nextDraftAccountPick({ ...shown, pickedInstanceId: id("work"), previous: "auto" })).toBe(
+      "auto",
+    );
   });
 
   it("sends a pick only to a server that supports the router", () => {
