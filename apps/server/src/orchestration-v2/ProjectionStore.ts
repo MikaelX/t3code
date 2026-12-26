@@ -7953,6 +7953,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             AND (
               json_extract(t.payload_json, '$.snoozedUntil') IS NULL
               OR julianday(json_extract(t.payload_json, '$.snoozedUntil')) <= julianday(${now})
+              -- Recovery's own snooze until the reset: another account needs no wait.
+              OR (
+                json_extract(t.payload_json, '$.limitRecovery.snooze') = 1
+                AND json_extract(t.payload_json, '$.limitRecovery.runId') = r.run_id
+                AND julianday(json_extract(t.payload_json, '$.limitRecovery.resetAt'))
+                  = julianday(json_extract(t.payload_json, '$.snoozedUntil'))
+              )
             )
             AND NOT EXISTS (
               SELECT 1 FROM orchestration_v2_projection_threads parent

@@ -323,30 +323,28 @@ const antigravityProviderInstance = {
   },
 } satisfies ProviderInstance;
 
-const layerTestProviderInstanceRegistry = Layer.merge(
-  ModelManifest.layerTest,
-  Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
-    getInstance: (instanceId) =>
-      Effect.succeed(
-        [
-          providerInstance,
-          alternateProviderInstance,
-          claudeProviderInstance,
-          claudeSecondProviderInstance,
-          antigravityProviderInstance,
-        ].find((instance) => instanceId === instance.instanceId),
-      ),
-    listInstances: Effect.succeed([
-      providerInstance,
-      alternateProviderInstance,
-      claudeProviderInstance,
-      claudeSecondProviderInstance,
-      antigravityProviderInstance,
-    ]),
-    listUnavailable: Effect.succeed([]),
-    streamChanges: Stream.empty,
-    subscribeChanges: Effect.never,
-  }),
+const layerProviderInstanceRegistryWith = (claudeSecond: ProviderInstance) => {
+  const instances = [
+    providerInstance,
+    alternateProviderInstance,
+    claudeProviderInstance,
+    claudeSecond,
+    antigravityProviderInstance,
+  ];
+  return Layer.merge(
+    ModelManifest.layerTest,
+    Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+      getInstance: (instanceId) =>
+        Effect.succeed(instances.find((instance) => instanceId === instance.instanceId)),
+      listInstances: Effect.succeed(instances),
+      listUnavailable: Effect.succeed([]),
+      streamChanges: Stream.empty,
+      subscribeChanges: Effect.never,
+    }),
+  );
+};
+const layerTestProviderInstanceRegistry = layerProviderInstanceRegistryWith(
+  claudeSecondProviderInstance,
 );
 
 const layerProjectServiceTest = RuntimeLayer.layerProjectService.pipe(
@@ -7177,7 +7175,12 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
 );
 
 // claude_second resets first, so the router ranks it above claude_test.
-const routerSnapshot = (instanceId: ProviderInstanceId, resetsAt: string): ServerProvider => ({
+const routerUsedPercent = new Map<ProviderInstanceId, number>();
+const routerSnapshot = (
+  instanceId: ProviderInstanceId,
+  resetsAt: string,
+  checkedAt: string,
+): ServerProvider => ({
   instanceId,
   driver: claudeDriver,
   enabled: true,
@@ -7185,177 +7188,350 @@ const routerSnapshot = (instanceId: ProviderInstanceId, resetsAt: string): Serve
   version: "1",
   status: "ready",
   auth: { status: "authenticated" },
-  checkedAt: "1970-01-01T00:00:00.000Z",
+  checkedAt,
   models: [{ slug: "claude-fable-5-2", name: "Fable", isCustom: false, capabilities: null }],
   slashCommands: [],
   skills: [],
   usageLimits: {
-    checkedAt: "1970-01-01T00:00:00.000Z",
-    windows: [{ id: "seven_day", kind: "weekly", label: "Weekly", usedPercent: 10, resetsAt }],
+    checkedAt,
+    windows: [
+      {
+        id: "seven_day",
+        kind: "weekly",
+        label: "Weekly",
+        usedPercent: routerUsedPercent.get(instanceId) ?? 10,
+        resetsAt,
+      },
+    ],
   },
 });
 const layerRouterProviders = Layer.effect(
   ProviderRegistry.ProviderRegistry,
   Effect.map(ProviderRegistry.ProviderRegistry, (registry) => ({
     ...registry,
-    getProviders: Effect.succeed([
-      routerSnapshot(claudeInstanceId, "1970-01-05T00:00:00.000Z"),
-      routerSnapshot(claudeSecondInstanceId, "1970-01-03T00:00:00.000Z"),
+    // Usage read just now, as after a turn.
+    getProviders: Effect.map(Effect.map(DateTime.now, DateTime.formatIso), (now) => [
+      routerSnapshot(claudeInstanceId, "1970-01-05T00:00:00.000Z", now),
+      routerSnapshot(claudeSecondInstanceId, "1970-01-03T00:00:00.000Z", now),
     ]),
   })),
 ).pipe(Layer.provide(ProviderRegistry.layerEmpty));
-const layerRouterTest = Layer.mergeAll(RuntimeLayer.layer, RuntimeLayer.layerEventSink).pipe(
-  Layer.provide(layerRouterProviders),
-  Layer.provide(layerGitWorkflowTest),
-  Layer.provideMerge(layerProjectServiceTest),
-  Layer.provide(McpSessionRegistryTestkit.layer),
-  Layer.provide(McpProviderSessions.layer),
-  Layer.provide(SqlitePersistence.layerMemory),
-  Layer.provide(layerCheckpointStoreTest),
-  Layer.provide(layerServerConfig),
-  Layer.provideMerge(ServerSettings.layerTest()),
-  Layer.provide(layerTestProviderInstanceRegistry),
-  Layer.provide(layerPlatformTest),
-);
+const layerRouterTestWith = (layerRegistry: typeof layerTestProviderInstanceRegistry) =>
+  Layer.mergeAll(RuntimeLayer.layer, RuntimeLayer.layerEventSink).pipe(
+    Layer.provide(layerRouterProviders),
+    Layer.provide(layerGitWorkflowTest),
+    Layer.provideMerge(layerProjectServiceTest),
+    Layer.provide(McpSessionRegistryTestkit.layer),
+    Layer.provide(McpProviderSessions.layer),
+    Layer.provide(SqlitePersistence.layerMemory),
+    Layer.provide(layerCheckpointStoreTest),
+    Layer.provide(layerServerConfig),
+    Layer.provideMerge(ServerSettings.layerTest()),
+    Layer.provide(layerRegistry),
+    Layer.provide(layerPlatformTest),
+  );
+const layerRouterTest = layerRouterTestWith(layerTestProviderInstanceRegistry);
 
-it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
-  const claudeSelection = (instanceId: ProviderInstanceId) => ({
-    instanceId,
-    model: "claude-fable-5-2",
-  });
-  // The tests share a database: each starts after the blocks of the ones before ended.
-  let slot = 0;
-  const setup = (
-    key: string,
-    create: { readonly accountNamed?: true; readonly accountPick?: "manual" } = {},
-  ) =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime((slot += 1) * 120_000);
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const events = yield* EventSink.EventSinkV2;
-      const settings = yield* ServerSettings.ServerSettingsService;
-      yield* settings.updateSettings({
-        providerInstances: {
-          [claudeInstanceId]: { driver: claudeDriver, useInAccountRouter: true },
-          [claudeSecondInstanceId]: { driver: claudeDriver, useInAccountRouter: true },
-        },
-      });
-      const threadId = ThreadId.make(`router:${key}`);
-      const projects = yield* ProjectService.ProjectService;
-      const projectId = ProjectId.make(`router-project:${key}`);
-      yield* projects.create({
-        commandId: CommandId.make(`router:project:${key}`),
-        projectId,
-        title: "Router",
-        workspaceRoot: `/work/router/${key}`,
-      });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make(`router:create:${key}`),
-        threadId,
-        projectId,
-        title: "Routed",
-        modelSelection: claudeSelection(claudeInstanceId),
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        createdBy: "user",
-        creationSource: "web",
-        ...create,
-      });
-      let sent = 0;
-      let finished = 0;
-      const send = (
-        extra: {
-          readonly instanceId?: ProviderInstanceId;
-          readonly accountPick?: "manual" | "auto";
-          readonly createdBy?: "user" | "agent";
-        } = {},
-      ) =>
-        Effect.gen(function* () {
-          sent += 1;
-          yield* orchestrator.dispatch({
-            type: "message.dispatch",
-            commandId: CommandId.make(`router:send:${key}:${sent}`),
-            messageId: MessageId.make(`router:message:${key}:${sent}`),
-            threadId,
-            text: "Work on this.",
-            attachments: [],
-            ...(extra.instanceId === undefined
-              ? {}
-              : { modelSelection: claudeSelection(extra.instanceId) }),
-            ...(extra.accountPick === undefined ? {} : { accountPick: extra.accountPick }),
-            dispatchMode: { type: "defer_start" },
-            createdBy: extra.createdBy ?? "user",
-            creationSource: "web",
-          });
-          return yield* orchestrator.getThreadProjection(threadId);
+const claudeSelection = (instanceId: ProviderInstanceId) => ({
+  instanceId,
+  model: "claude-fable-5-2",
+});
+// The tests of one layer share a database: each starts after the blocks of the ones before ended.
+let routerSlot = 0;
+const setup = (
+  key: string,
+  create: { readonly accountNamed?: true; readonly accountPick?: "manual" } = {},
+) =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime((routerSlot += 1) * 70 * 60_000);
+    routerUsedPercent.clear();
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const events = yield* EventSink.EventSinkV2;
+    const settings = yield* ServerSettings.ServerSettingsService;
+    yield* settings.updateSettings({
+      providerInstances: {
+        [claudeInstanceId]: { driver: claudeDriver, useInAccountRouter: true },
+        [claudeSecondInstanceId]: { driver: claudeDriver, useInAccountRouter: true },
+      },
+    });
+    const threadId = ThreadId.make(`router:${key}`);
+    const projects = yield* ProjectService.ProjectService;
+    const projectId = ProjectId.make(`router-project:${key}`);
+    yield* projects.create({
+      commandId: CommandId.make(`router:project:${key}`),
+      projectId,
+      title: "Router",
+      workspaceRoot: `/work/router/${key}`,
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make(`router:create:${key}`),
+      threadId,
+      projectId,
+      title: "Routed",
+      modelSelection: claudeSelection(claudeInstanceId),
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+      ...create,
+    });
+    let sent = 0;
+    let finished = 0;
+    const send = (
+      extra: {
+        readonly instanceId?: ProviderInstanceId;
+        readonly accountPick?: "manual" | "auto";
+        readonly createdBy?: "user" | "agent";
+        readonly text?: string;
+      } = {},
+    ) =>
+      Effect.gen(function* () {
+        sent += 1;
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`router:send:${key}:${sent}`),
+          messageId: MessageId.make(`router:message:${key}:${sent}`),
+          threadId,
+          text: extra.text ?? "Work on this.",
+          attachments: [],
+          ...(extra.instanceId === undefined
+            ? {}
+            : { modelSelection: claudeSelection(extra.instanceId) }),
+          ...(extra.accountPick === undefined ? {} : { accountPick: extra.accountPick }),
+          dispatchMode: { type: "defer_start" },
+          createdBy: extra.createdBy ?? "user",
+          creationSource: "web",
         });
-      /** Ends the latest run so the thread is idle; optionally on a usage limit. */
-      const finish = (usageLimit = false, noReset = false) =>
-        Effect.gen(function* () {
-          const run = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
-          const now = yield* DateTime.now;
-          finished += 1;
-          yield* events.write({
-            commandId: CommandId.make(`router:finish:${key}:${finished}`),
-            events: [
-              {
-                id: EventId.make(`router:run:${key}:${finished}`),
-                type: "run.updated",
-                threadId,
-                occurredAt: now,
-                payload: { ...run, status: usageLimit ? "failed" : "completed", completedAt: now },
-              },
-              ...(usageLimit
-                ? [
-                    {
-                      id: EventId.make(`router:error:${key}:${finished}`),
-                      type: "turn-item.updated" as const,
+        return yield* orchestrator.getThreadProjection(threadId);
+      });
+    /** Ends the latest run so the thread is idle; optionally on a usage limit. */
+    const finish = (usageLimit = false, noReset = false, resetMinutes = 1) =>
+      Effect.gen(function* () {
+        const run = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+        const now = yield* DateTime.now;
+        finished += 1;
+        yield* events.write({
+          commandId: CommandId.make(`router:finish:${key}:${finished}`),
+          events: [
+            {
+              id: EventId.make(`router:run:${key}:${finished}`),
+              type: "run.updated",
+              threadId,
+              occurredAt: now,
+              payload: { ...run, status: usageLimit ? "failed" : "completed", completedAt: now },
+            },
+            ...(usageLimit
+              ? [
+                  {
+                    id: EventId.make(`router:error:${key}:${finished}`),
+                    type: "turn-item.updated" as const,
+                    threadId,
+                    occurredAt: now,
+                    payload: {
+                      id: TurnItemId.make(`router:error:${key}:${finished}`),
+                      type: "error" as const,
                       threadId,
-                      occurredAt: now,
-                      payload: {
-                        id: TurnItemId.make(`router:error:${key}:${finished}`),
-                        type: "error" as const,
-                        threadId,
-                        runId: run.id,
-                        nodeId: run.rootNodeId,
-                        providerThreadId: null,
-                        providerTurnId: null,
-                        nativeItemRef: null,
-                        parentItemId: null,
-                        ordinal: run.ordinal * 100 + 2,
-                        status: "failed" as const,
-                        title: "Usage limit reached",
-                        startedAt: now,
-                        completedAt: now,
-                        updatedAt: now,
-                        failure: {
-                          class: "usage_limit" as const,
-                          message: "Plan limit reached.",
-                          code: "usageLimitExceeded",
-                          retryable: null,
-                          resetAt: noReset
-                            ? null
-                            : DateTime.formatIso(DateTime.add(now, { minutes: 1 })),
-                        },
+                      runId: run.id,
+                      nodeId: run.rootNodeId,
+                      providerThreadId: null,
+                      providerTurnId: null,
+                      nativeItemRef: null,
+                      parentItemId: null,
+                      ordinal: run.ordinal * 100 + 2,
+                      status: "failed" as const,
+                      title: "Usage limit reached",
+                      startedAt: now,
+                      completedAt: now,
+                      updatedAt: now,
+                      failure: {
+                        class: "usage_limit" as const,
+                        message: "Plan limit reached.",
+                        code: "usageLimitExceeded",
+                        retryable: null,
+                        resetAt: noReset
+                          ? null
+                          : DateTime.formatIso(DateTime.add(now, { minutes: resetMinutes })),
                       },
                     },
-                  ]
-                : []),
-            ],
-          });
+                  },
+                ]
+              : []),
+          ],
         });
-      return { threadId, send, finish, orchestrator };
-    });
-  const picks = (projection: { readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem> }) =>
-    projection.turnItems.flatMap((item) =>
-      (item.type === "handoff" || item.type === "system_notice") && item.accountRoutePick
-        ? [{ type: item.type, ...item.accountRoutePick }]
-        : [],
-    );
+      });
+    return { threadId, projectId, send, finish, orchestrator };
+  });
+const picks = (projection: { readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem> }) =>
+  projection.turnItems.flatMap((item) =>
+    (item.type === "handoff" || item.type === "system_notice") && item.accountRoutePick
+      ? [{ type: item.type, ...item.accountRoutePick }]
+      : [],
+  );
 
+/** A usage-limit sweep of its own, run only when the test calls it. */
+const makeSweep = Effect.gen(function* () {
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const attempts: Array<{ readonly threadId: ThreadId; readonly refuse: boolean }> = [];
+  const refused = new Set<ThreadId>();
+  let sweep: Effect.Effect<void> | undefined;
+  yield* Layer.build(
+    Layer.fresh(UsageLimitRecoveryWorker.layer).pipe(
+      Layer.provide(
+        Layer.succeed(Scheduler.Scheduler, {
+          register: <E, R>(_name: string, work: Effect.Effect<void, E, R>) =>
+            Effect.gen(function* () {
+              const context = yield* Effect.context<R>();
+              sweep = work.pipe(Effect.provideContext(context), Effect.orDie);
+            }),
+        }),
+      ),
+      Layer.provide(layerRouterProviders),
+      Layer.provide(
+        Layer.succeed(ThreadManagementService.ThreadManagementService, {
+          ...threads,
+          dispatch: (command) => {
+            if (command.type === "message.dispatch" && "accountFailoverOfRunId" in command) {
+              const refuse = refused.has(command.threadId);
+              attempts.push({ threadId: command.threadId, refuse });
+              if (refuse) return Effect.die("refused");
+            }
+            return threads.dispatch(command);
+          },
+        }),
+      ),
+    ),
+  );
+  return { run: Effect.suspend(() => sweep!), attempts, refused };
+});
+
+/** Gives the thread a live provider session with a native thread, as a finished turn does. */
+const attachSession = (threadId: ThreadId) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const events = yield* EventSink.EventSinkV2;
+    const projection = yield* orchestrator.getThreadProjection(threadId);
+    const run = projection.runs.at(-1)!;
+    const providerThread = projection.providerThreads.find(
+      (candidate) => candidate.id === run.providerThreadId,
+    )!;
+    const providerSessionId = ProviderSessionId.make(`${threadId}:session`);
+    const now = yield* DateTime.now;
+    yield* events.write({
+      commandId: CommandId.make(`${threadId}:attach-session`),
+      events: [
+        {
+          id: EventId.make(`${threadId}:session-attached`),
+          type: "provider-session.attached",
+          threadId,
+          driver: claudeDriver,
+          occurredAt: now,
+          payload: {
+            id: providerSessionId,
+            driver: claudeDriver,
+            providerInstanceId: run.providerInstanceId,
+            status: "ready",
+            cwd: process.cwd(),
+            model: run.modelSelection.model,
+            capabilities: CodexProviderCapabilities,
+            createdAt: now,
+            updatedAt: now,
+            lastError: null,
+          },
+        },
+        {
+          id: EventId.make(`${threadId}:native-thread`),
+          type: "provider-thread.updated",
+          threadId,
+          driver: claudeDriver,
+          occurredAt: now,
+          payload: {
+            ...providerThread,
+            providerSessionId,
+            nativeThreadRef: { driver: claudeDriver, nativeId: threadId, strength: "strong" },
+          },
+        },
+      ],
+    });
+  });
+
+/** Every live session reports a background command that is still running. */
+const reportBackgroundWork = Effect.gen(function* () {
+  const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const spy = vi.spyOn(sessions, "get").mockReturnValue(
+    Effect.succeedSome({
+      hasPendingBackgroundWork: Effect.succeed(true),
+      hasPendingBackgroundWorkForThread: () => Effect.succeed(true),
+    } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime),
+  );
+  yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+});
+
+/** Replaces the provider processes and records what each turn is started with. */
+const recordTurnInputs = Effect.gen(function* () {
+  const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const inputs: Array<{
+    readonly threadId: ThreadId;
+    readonly instanceId: ProviderInstanceId;
+    readonly text: string;
+  }> = [];
+  const spy = vi.spyOn(sessions, "open").mockImplementation((open) =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const instanceId = open.modelSelection.instanceId;
+      return {
+        instanceId,
+        driver: claudeDriver,
+        providerSessionId: open.providerSessionId,
+        providerSession: {
+          id: open.providerSessionId,
+          driver: claudeDriver,
+          providerInstanceId: instanceId,
+          status: "ready",
+          cwd: process.cwd(),
+          model: open.modelSelection.model,
+          capabilities: CodexProviderCapabilities,
+          createdAt: now,
+          updatedAt: now,
+          lastError: null,
+        },
+        events: Stream.never,
+        ensureThread: () =>
+          Effect.succeed({
+            id: ProviderThreadId.make(`${open.threadId}:${instanceId}`),
+            driver: claudeDriver,
+            providerInstanceId: instanceId,
+            providerSessionId: open.providerSessionId,
+            appThreadId: open.threadId,
+            ownerNodeId: null,
+            nativeThreadRef: {
+              driver: claudeDriver,
+              nativeId: `${open.threadId}:${instanceId}`,
+              strength: "strong" as const,
+            },
+            nativeConversationHeadRef: null,
+            status: "idle" as const,
+            firstRunOrdinal: null,
+            lastRunOrdinal: null,
+            handoffIds: [],
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+          }),
+        startTurn: (turn: { readonly message: { readonly text: string } }) =>
+          Effect.sync(() => {
+            inputs.push({ threadId: open.threadId, instanceId, text: turn.message.text });
+          }),
+      } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
+    }),
+  );
+  yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+  return inputs;
+});
+
+it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
   it.effect("0001 AC-3 a new thread takes the top account and an idle one keeps it", () =>
     Effect.gen(function* () {
       const thread = yield* setup("new");
@@ -7409,42 +7585,6 @@ it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
       assert.equal(auto.runs.at(-1)?.providerInstanceId, claudeSecondInstanceId);
     }),
   );
-
-  /** A usage-limit sweep of its own, run only when the test calls it. */
-  const makeSweep = Effect.gen(function* () {
-    const threads = yield* ThreadManagementService.ThreadManagementService;
-    const attempts: Array<{ readonly threadId: ThreadId; readonly refuse: boolean }> = [];
-    const refused = new Set<ThreadId>();
-    let sweep: Effect.Effect<void> | undefined;
-    yield* Layer.build(
-      Layer.fresh(UsageLimitRecoveryWorker.layer).pipe(
-        Layer.provide(
-          Layer.succeed(Scheduler.Scheduler, {
-            register: <E, R>(_name: string, work: Effect.Effect<void, E, R>) =>
-              Effect.gen(function* () {
-                const context = yield* Effect.context<R>();
-                sweep = work.pipe(Effect.provideContext(context), Effect.orDie);
-              }),
-          }),
-        ),
-        Layer.provide(layerRouterProviders),
-        Layer.provide(
-          Layer.succeed(ThreadManagementService.ThreadManagementService, {
-            ...threads,
-            dispatch: (command) => {
-              if (command.type === "message.dispatch" && "accountFailoverOfRunId" in command) {
-                const refuse = refused.has(command.threadId);
-                attempts.push({ threadId: command.threadId, refuse });
-                if (refuse) return Effect.die("refused");
-              }
-              return threads.dispatch(command);
-            },
-          }),
-        ),
-      ),
-    );
-    return { run: Effect.suspend(() => sweep!), attempts, refused };
-  });
 
   it.effect("0001 AC-5 one failover per target account per sweep", () =>
     Effect.gen(function* () {
@@ -7580,6 +7720,157 @@ it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
           .pipe(Effect.andThen(thread.orchestrator.getThreadProjection(thread.threadId)));
       assert.isTrue((yield* switchTo("manual")).thread.accountRoute?.pinned);
       assert.isFalse((yield* switchTo("auto")).thread.accountRoute?.pinned);
+      // An agent that names the account pins it too.
+      yield* thread.orchestrator.dispatch({
+        type: "provider.switch",
+        commandId: CommandId.make("router:switch:named"),
+        threadId: thread.threadId,
+        modelSelection: claudeSelection(claudeInstanceId),
+        accountNamed: true,
+      });
+      const named = yield* thread.orchestrator.getThreadProjection(thread.threadId);
+      assert.isTrue(named.thread.accountRoute?.pinned);
+    }),
+  );
+
+  it.effect("0001 AC-6 an account named by a delegation pins the child thread", () =>
+    Effect.gen(function* () {
+      const parent = yield* setup("delegation");
+      const sent = yield* parent.send();
+      const parentRun = sent.runs[0]!;
+      const children = new Set<ThreadId>();
+      const delegate = (key: string, named: { readonly accountNamed?: true }) =>
+        Effect.gen(function* () {
+          yield* parent.orchestrator.dispatch({
+            type: "delegated_task.request",
+            createdBy: "agent",
+            creationSource: "mcp",
+            commandId: CommandId.make(`router:delegate:${key}`),
+            parentThreadId: parent.threadId,
+            parentRunId: parentRun.id,
+            parentNodeId: parentRun.rootNodeId!,
+            task: "Research the sources.",
+            modelSelection: claudeSelection(claudeInstanceId),
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            completionWake: "settled_only",
+            ...named,
+          });
+          const projection = yield* parent.orchestrator.getThreadProjection(parent.threadId);
+          const childThreadId = projection.subagents.find(
+            (subagent) => !children.has(subagent.childThreadId!),
+          )!.childThreadId!;
+          children.add(childThreadId);
+          return yield* parent.orchestrator.getThreadProjection(childThreadId);
+        });
+      const named = yield* delegate("named", { accountNamed: true });
+      assert.equal(named.runs[0]?.providerInstanceId, claudeInstanceId);
+      assert.deepEqual(named.thread.accountRoute, { pinned: true });
+      const inherited = yield* delegate("inherited", {});
+      assert.equal(inherited.runs[0]?.providerInstanceId, claudeSecondInstanceId);
+      assert.isUndefined(inherited.thread.accountRoute);
+    }),
+  );
+
+  it.effect("0001 AC-7 a weekly_low move does not wait for background work", () =>
+    Effect.gen(function* () {
+      const thread = yield* setup("background-handoff");
+      yield* thread.send();
+      yield* thread.finish();
+      yield* attachSession(thread.threadId);
+      yield* reportBackgroundWork;
+      routerUsedPercent.set(claudeSecondInstanceId, 99);
+      const moved = yield* thread.send();
+      assert.equal(moved.runs.at(-1)?.providerInstanceId, claudeInstanceId);
+      assert.deepEqual(picks(moved).at(-1), {
+        type: "handoff",
+        instanceId: claudeInstanceId,
+        reason: "weekly_low",
+      });
+    }),
+  );
+
+  it.effect("0001 AC-5 normal recovery takes a refused failover once", () =>
+    Effect.gen(function* () {
+      const thread = yield* setup("refused-recovery");
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* settings.updateSettings({ autoResumeLimitedThreads: true });
+      yield* Effect.addFinalizer(() =>
+        settings.updateSettings({ autoResumeLimitedThreads: false }).pipe(Effect.orDie),
+      );
+      const sweep = yield* makeSweep;
+      sweep.refused.add(thread.threadId);
+      yield* thread.send();
+      yield* thread.finish(true);
+      yield* sweep.run;
+      yield* sweep.run;
+      const read = thread.orchestrator.getThreadProjection(thread.threadId);
+      const armed = yield* read;
+      assert.equal(armed.thread.limitRecovery?.runId, armed.runs[0]!.id);
+      assert.isTrue(armed.thread.limitRecovery?.autoResume);
+      yield* TestClock.adjust("2 minutes");
+      yield* sweep.run;
+      yield* sweep.run;
+      const resumed = yield* read;
+      assert.equal(resumed.runs.length, 2);
+      assert.equal(resumed.runs[1]?.usageLimitContinuationOfRunId, resumed.runs[0]!.id);
+    }),
+  );
+
+  it.effect("0001 AC-5 with every account limited normal recovery runs once, without a loop", () =>
+    Effect.gen(function* () {
+      const thread = yield* setup("all-tried");
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* settings.updateSettings({ autoResumeLimitedThreads: true });
+      yield* Effect.addFinalizer(() =>
+        settings.updateSettings({ autoResumeLimitedThreads: false }).pipe(Effect.orDie),
+      );
+      const sweep = yield* makeSweep;
+      const read = thread.orchestrator.getThreadProjection(thread.threadId);
+      yield* thread.send();
+      yield* thread.finish(true);
+      yield* sweep.run;
+      yield* thread.finish(true);
+      yield* sweep.run;
+      const waiting = yield* read;
+      assert.equal(waiting.runs.length, 2);
+      assert.equal(waiting.thread.limitRecovery?.runId, waiting.runs[1]!.id);
+      // Both blocks end: the armed resume runs on the current account, and nothing moves.
+      yield* TestClock.adjust("2 minutes");
+      yield* sweep.run;
+      yield* sweep.run;
+      yield* sweep.run;
+      const resumed = yield* read;
+      assert.equal(sweep.attempts.length, 1);
+      assert.equal(resumed.runs.length, 3);
+      assert.equal(resumed.runs[2]?.providerInstanceId, resumed.runs[1]?.providerInstanceId);
+      assert.equal(resumed.runs[2]?.usageLimitContinuationOfRunId, resumed.runs[1]!.id);
+    }),
+  );
+
+  it.effect("0001 AC-5 a thread recovery snoozed moves when another account frees up", () =>
+    Effect.gen(function* () {
+      const other = yield* setup("snooze-blocker");
+      const thread = yield* setup("snooze-waiting");
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* settings.updateSettings({ snoozeLimitedThreads: true });
+      yield* Effect.addFinalizer(() =>
+        settings.updateSettings({ snoozeLimitedThreads: false }).pipe(Effect.orDie),
+      );
+      const sweep = yield* makeSweep;
+      // claude_test is blocked for a minute by another thread's failure.
+      yield* other.send({ instanceId: claudeInstanceId, accountPick: "manual" });
+      yield* other.finish(true);
+      yield* thread.send();
+      yield* thread.finish(true, false, 30);
+      yield* sweep.run;
+      const read = thread.orchestrator.getThreadProjection(thread.threadId);
+      assert.isNotNull((yield* read).thread.snoozedUntil);
+      yield* TestClock.adjust("2 minutes");
+      yield* sweep.run;
+      const moved = yield* read;
+      assert.equal(moved.runs.at(-1)?.providerInstanceId, claudeInstanceId);
+      assert.isNull(moved.thread.snoozedUntil);
     }),
   );
 
@@ -7588,7 +7879,9 @@ it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
     Effect.gen(function* () {
       const thread = yield* setup("failover");
       const sweep = yield* makeSweep;
-      yield* thread.send();
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const inputs = yield* recordTurnInputs;
+      yield* thread.send({ text: "Refactor the ledger exporter." });
       yield* thread.finish(true, true);
       yield* sweep.run;
       const moved = yield* thread.orchestrator.getThreadProjection(thread.threadId);
@@ -7606,6 +7899,11 @@ it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
         instanceId: claudeInstanceId,
         reason: "usage_limit_failure",
       });
+      yield* worker.drain();
+      const input = inputs.find((turn) => turn.threadId === thread.threadId);
+      assert.equal(input?.instanceId, claudeInstanceId);
+      assert.include(input?.text, "Refactor the ledger exporter.");
+      assert.include(input?.text, "Continue where you left off.");
       yield* sweep.run;
       // The second account fails too: the chain has no account left, so the thread waits,
       // also after both blocks ended.
@@ -7617,6 +7915,38 @@ it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
       // A new message clears the chain.
       const next = yield* thread.send();
       assert.isUndefined(next.thread.accountRoute?.failoverTried);
+    }),
+  );
+});
+
+const layerRouterSharedHomeTest = layerRouterTestWith(
+  layerProviderInstanceRegistryWith({
+    ...claudeSecondProviderInstance,
+    continuationIdentity: claudeProviderInstance.continuationIdentity,
+  }),
+);
+
+it.layer(layerRouterSharedHomeTest)("Claude account router with a shared home", (it) => {
+  it.effect("0001 AC-7 a busy session keeps the account when a move would restart it", () =>
+    Effect.gen(function* () {
+      const thread = yield* setup("background-restart");
+      yield* thread.send();
+      yield* thread.finish();
+      yield* attachSession(thread.threadId);
+      routerUsedPercent.set(claudeSecondInstanceId, 99);
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* reportBackgroundWork;
+          const kept = yield* thread.send();
+          assert.equal(kept.runs.at(-1)?.providerInstanceId, claudeSecondInstanceId);
+          assert.equal(picks(kept).length, 1);
+        }),
+      );
+      yield* thread.finish();
+      // With the command done, the same move goes through.
+      const moved = yield* thread.send();
+      assert.equal(moved.runs.at(-1)?.providerInstanceId, claudeInstanceId);
+      assert.equal(picks(moved).at(-1)?.reason, "weekly_low");
     }),
   );
 });
