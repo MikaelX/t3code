@@ -1,3 +1,8 @@
+import {
+  accountPickForDispatch,
+  supportsAccountRouter,
+} from "@t3tools/client-runtime/account-router";
+import { useAccountPickStore } from "../../accountPickStore";
 import * as Equal from "effect/Equal";
 import { type M, useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -1733,6 +1738,14 @@ export function useComposerSend(input: ComposerSendInput) {
         baseBranchForWorktree === undefined && !sendQueuesBehindSetup && isCurrentRouteThread()
           ? beginWorktreeSetup({ environmentId, threadId: threadIdForSend }, true)
           : undefined;
+      const accountPickKey = composerTargetKey(composerDraftTarget);
+      const accountPick = accountPickForDispatch({
+        supported: supportsAccountRouter(
+          appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId))?.environment
+            .capabilities,
+        ),
+        draftPick: useAccountPickStore.getState().picks[accountPickKey],
+      });
       const launch = startThreadTurn({
         environmentId,
         input: {
@@ -1749,6 +1762,7 @@ export function useComposerSend(input: ComposerSendInput) {
             }),
           },
           modelSelection: ctxSelectedModelSelection,
+          ...(accountPick === undefined ? {} : { accountPick }),
           titleSeed: title,
           runtimeMode,
           interactionMode: DEFAULT_INTERACTION_MODE,
@@ -1789,6 +1803,7 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
+        useAccountPickStore.getState().setPick(accountPickKey, undefined);
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({
             environmentId,

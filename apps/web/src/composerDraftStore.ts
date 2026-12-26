@@ -762,6 +762,8 @@ interface ComposerDraftStoreState {
   ) => void;
   /** Lets the thread's model show again once the server accepted this exact pick. */
   releaseModelSelection: (threadRef: ScopedThreadRef, modelSelection: ModelSelection) => void;
+  /** Lets the thread's account show again after it moved; remembered options stay. */
+  dropDraftAccount: (threadRef: ComposerThreadTarget) => void;
   applyStickyState: (threadRef: ComposerThreadTarget) => void;
   setProviderModelOptions: (
     threadRef: ComposerThreadTarget,
@@ -3615,6 +3617,17 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               nextDraftsByThreadKey[threadKey] = nextDraft;
             }
             return { draftsByThreadKey: nextDraftsByThreadKey };
+          });
+        },
+        dropDraftAccount: (threadRef) => {
+          const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";
+          set((state) => {
+            const existing = state.draftsByThreadKey[threadKey];
+            if (!existing?.activeProvider) return state;
+            const { modelSelectionExplicit: _explicit, ...retained } = existing;
+            const draftsByThreadKey = { ...state.draftsByThreadKey };
+            draftsByThreadKey[threadKey] = { ...retained, activeProvider: null };
+            return { draftsByThreadKey };
           });
         },
         setModelSelection: (threadRef, modelSelection, opts) => {

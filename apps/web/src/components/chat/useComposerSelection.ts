@@ -1,3 +1,5 @@
+import { nextDraftAccountPick } from "@t3tools/client-runtime/account-router";
+import { useAccountPickStore } from "../../accountPickStore";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -247,6 +249,16 @@ export function useComposerSelection(input: ComposerSelectionInput) {
       replaceOptions: true,
     });
     setStickyComposerModelSelection(nextModelSelection);
+    const pickKey = composerTargetKey(composerDraftTarget);
+    const picks = useAccountPickStore.getState();
+    picks.setPick(
+      pickKey,
+      nextDraftAccountPick({
+        pickedInstanceId: instanceId,
+        shownInstanceId,
+        previous: picks.picks[pickKey],
+      }),
+    );
     if (!isLocalDraftThread) applyThreadModelPick(composerDraftTarget);
     if (options?.focusComposer !== false) scheduleComposerFocus();
   };

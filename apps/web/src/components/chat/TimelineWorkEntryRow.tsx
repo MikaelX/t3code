@@ -1,3 +1,6 @@
+import { serverEnvironment } from "../../state/server";
+import { accountRouteReasonLabel } from "@t3tools/client-runtime/account-router";
+import { providerInstanceName } from "@t3tools/client-runtime/provider-instance-settings";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import { workEntryIconName } from "@t3tools/client-runtime/work-log/entry-icon";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
@@ -351,14 +354,28 @@ function rowRelatedThreads(
   return reference ? [reference] : [];
 }
 
-export const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: WorkEntryRowProps) {
-  const item = props.workEntry.projectedItem?.item;
+/** Names the account in a notice the account router wrote. */
+function useAccountRouteLine(entry: TimelineWorkEntry, environmentId: EnvironmentId) {
+  const m = useMessages();
+  const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
+  const item = entry.toolData as OrchestrationV2TurnItem | undefined;
+  const pick = item?.type === "system_notice" ? item.accountRoutePick : undefined;
+  if (pick === undefined) return entry;
+  const instance = settings?.providerInstances[pick.instanceId];
+  const account = instance ? providerInstanceName(instance) : pick.instanceId;
+  return { ...entry, label: accountRouteReasonLabel(pick.reason, account, m) };
+}
+
+export const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(input: WorkEntryRowProps) {
+  const ctx = use(TimelineRowCtx);
+  const workEntry = useAccountRouteLine(input.workEntry, ctx.activeThreadEnvironmentId);
+  const props = { ...input, workEntry };
+  const item = workEntry.projectedItem?.item;
   const childThreadId =
     item?.type === "notification" ? notificationChildThreadId(item.source) : undefined;
   if (item?.type !== "notification" || childThreadId === undefined) {
     return <WorkEntryLogRow {...props} />;
   }
-  const ctx = use(TimelineRowCtx);
   return (
     <SubagentNotificationLink
       parentRef={scopeThreadRef(ctx.activeThreadEnvironmentId, item.threadId)}

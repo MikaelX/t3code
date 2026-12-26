@@ -1,3 +1,7 @@
+import { use } from "react";
+import { CheckIcon } from "lucide-react";
+import { Button } from "../ui/button";
+import { AccountAutoContext } from "./accountAuto";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
@@ -138,6 +142,8 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   effortColumn?: ReactNode;
   footer?: ReactNode;
 }) {
+  const accountAuto = use(AccountAutoContext);
+
   const composerFloatingLayerProps = useComposerMenuProps();
   const [uncontrolledIsMenuOpen, setUncontrolledIsMenuOpen] = useState(false);
   const isMenuOpen = props.open ?? uncontrolledIsMenuOpen;
@@ -314,53 +320,76 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   } as const;
 
   const picker = (
-    <ModelPickerContent
-      searchInputRef={searchInputRef}
-      environmentId={props.environmentId}
-      workspaceCwd={props.workspaceCwd ?? null}
-      activeInstanceId={activeInstanceId}
-      model={props.model}
-      {...(props.selectedModels !== undefined ? { selectedModels: props.selectedModels } : {})}
-      {...(props.onToggleModel
-        ? {
-            onToggleModel: (instanceId: ProviderInstanceId, model: string) => {
-              if (!props.disabled) props.onToggleModel?.(instanceId, model);
-            },
-          }
-        : {})}
-      lockedProvider={props.lockedProvider}
-      lockedContinuationGroupKey={props.lockedContinuationGroupKey ?? null}
-      instanceEntries={props.instanceEntries}
-      {...(props.keybindings ? { keybindings: props.keybindings } : {})}
-      modelOptionsByInstance={props.modelOptionsByInstance}
-      terminalOpen={props.terminalOpen ?? false}
-      onRequestClose={() => setIsMenuOpen(false)}
-      {...(props.onOpenProviderSetup ? { onOpenProviderSetup: props.onOpenProviderSetup } : {})}
-      {...(props.onAddProvider
-        ? {
-            onAddProvider: () => {
-              setIsMenuOpen(false);
-              props.onAddProvider?.();
-            },
-          }
-        : {})}
-      getModelDisabledReason={(instanceId, model) =>
-        props.disabled
-          ? gt`Model picker is disabled`
-          : (props.getModelDisabledReason?.(instanceId, model) ?? null)
-      }
-      onInstanceModelChange={handleInstanceModelChange}
-      {...(docked
-        ? {
-            docked,
-            onFocusEffort: () => void focusEffort("any"),
-            // Inside the fixed height, so switching to or from a ChatGPT plan never resizes it.
-            ...(props.selectedModels === undefined
-              ? { listFooter: <ChatGptSharingControl provider={activeEntry?.snapshot ?? null} /> }
-              : {}),
-          }
-        : {})}
-    />
+    <>
+      {accountAuto ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-pressed={accountAuto.selected}
+          className="m-1 justify-start"
+          onClick={() => {
+            setIsMenuOpen(false);
+            accountAuto.onSelect();
+          }}
+        >
+          <CheckIcon
+            aria-hidden
+            className={accountAuto.selected ? "size-3.5" : "size-3.5 opacity-0"}
+          />
+          <T>Auto</T>
+          <span className="text-muted-foreground">
+            <T>Picks the account for you</T>
+          </span>
+        </Button>
+      ) : null}
+      <ModelPickerContent
+        searchInputRef={searchInputRef}
+        environmentId={props.environmentId}
+        workspaceCwd={props.workspaceCwd ?? null}
+        activeInstanceId={activeInstanceId}
+        model={props.model}
+        {...(props.selectedModels !== undefined ? { selectedModels: props.selectedModels } : {})}
+        {...(props.onToggleModel
+          ? {
+              onToggleModel: (instanceId: ProviderInstanceId, model: string) => {
+                if (!props.disabled) props.onToggleModel?.(instanceId, model);
+              },
+            }
+          : {})}
+        lockedProvider={props.lockedProvider}
+        lockedContinuationGroupKey={props.lockedContinuationGroupKey ?? null}
+        instanceEntries={props.instanceEntries}
+        {...(props.keybindings ? { keybindings: props.keybindings } : {})}
+        modelOptionsByInstance={props.modelOptionsByInstance}
+        terminalOpen={props.terminalOpen ?? false}
+        onRequestClose={() => setIsMenuOpen(false)}
+        {...(props.onOpenProviderSetup ? { onOpenProviderSetup: props.onOpenProviderSetup } : {})}
+        {...(props.onAddProvider
+          ? {
+              onAddProvider: () => {
+                setIsMenuOpen(false);
+                props.onAddProvider?.();
+              },
+            }
+          : {})}
+        getModelDisabledReason={(instanceId, model) =>
+          props.disabled
+            ? gt`Model picker is disabled`
+            : (props.getModelDisabledReason?.(instanceId, model) ?? null)
+        }
+        onInstanceModelChange={handleInstanceModelChange}
+        {...(docked
+          ? {
+              docked,
+              onFocusEffort: () => void focusEffort("any"),
+              // Inside the fixed height, so switching to or from a ChatGPT plan never resizes it.
+              ...(props.selectedModels === undefined
+                ? { listFooter: <ChatGptSharingControl provider={activeEntry?.snapshot ?? null} /> }
+                : {}),
+            }
+          : {})}
+      />
+    </>
   );
 
   return (
