@@ -286,7 +286,10 @@ export function useThreadDraftForThread(input: {
 }
 
 /** A pick is spent by the send that carried it; one made since belongs to the next message. */
-function forgetSentAccountPick(draftKey: string, sent: OrchestrationV2AccountPick | undefined) {
+export function forgetSentAccountPick(
+  draftKey: string,
+  sent: OrchestrationV2AccountPick | undefined,
+) {
   if (sent !== undefined && getComposerDraftSnapshot(draftKey).accountPick === sent) {
     updateComposerDraftSettings(draftKey, { accountPick: undefined });
   }

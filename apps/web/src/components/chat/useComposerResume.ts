@@ -1,3 +1,5 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { forgetSentAccountPick, readAccountPick } from "./accountPickSend";
 import { useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
@@ -110,6 +112,8 @@ export function useComposerResume(input: ComposerResumeInput) {
       // Read before the first await: the composer follows the route, so after the user switches
       // threads it holds the other thread's model.
       const modelSelection = composerRef.current?.getSendContext().selectedModelSelection;
+      const threadRef = scopeThreadRef(environmentId, threadId);
+      const accountPick = readAccountPick(threadRef);
       const createdAt = new Date().toISOString();
       const settingsResult = await persistThreadSettingsForNextTurn({
         threadId,
@@ -127,6 +131,7 @@ export function useComposerResume(input: ComposerResumeInput) {
           threadId,
           manualContinuationOfRunId: resumableRunId,
           ...(modelSelection ? { modelSelection } : {}),
+          ...(accountPick ? { accountPick } : {}),
           message: {
             messageId: newMessageId(),
             role: "user",
@@ -138,6 +143,7 @@ export function useComposerResume(input: ComposerResumeInput) {
           dispatchMode: "start",
         },
       });
+      if (turnResult._tag === "Success") forgetSentAccountPick(threadRef, accountPick);
       if (turnResult._tag === "Failure" || !hasHeldQueuedRuns) return turnResult;
       clearUsageLimitsFor(routeThreadKey);
       return resumeThreadQueue({ environmentId, input: { threadId } });

@@ -169,27 +169,27 @@ it("has no Auto entry without an account router", async () => {
   expect(page.getByRole("button", { name: /^Auto/ }).query()).toBeNull();
 });
 
-it.each([
-  [1200, "wide"],
-  [420, "narrow"],
-] as const)("[0001 AC-9] shows Auto as a row above the columns at %ipx (%s)", async (width) => {
-  await page.viewport(width, 900);
-  await using _screen = await render(
-    <AccountAutoContext value={{ selected: true, onSelect: () => undefined }}>
-      <Picker effortColumn={<p>Reasoning</p>} />
-    </AccountAutoContext>,
-  );
-  await page.getByRole("button", { name: "Choose model" }).click();
-  await expect.element(page.getByPlaceholder("Search models...")).toBeVisible();
-  const auto = page.getByRole("button", { name: /^Auto/ }).element();
-  const content = document.querySelector<HTMLElement>("[data-model-picker-content]")!;
-  const popup = auto.closest<HTMLElement>('[role="dialog"]')!;
-  await vi.waitFor(() => {
-    const row = auto.getBoundingClientRect();
-    const columns = content.getBoundingClientRect();
-    expect(row.bottom).toBeLessThanOrEqual(columns.top);
-    // The rail starts at the popup's edge.
-    expect(columns.left - popup.getBoundingClientRect().left).toBeLessThan(4);
-    expect(row.height).toBeLessThan(48);
-  });
-});
+it.each([{ width: 1200 }, { width: 420 }])(
+  "[0001 AC-9] shows Auto as a row above the columns at $width px",
+  async ({ width }) => {
+    await page.viewport(width, 900);
+    await using _screen = await render(
+      <AccountAutoContext value={{ selected: true, onSelect: () => undefined }}>
+        <Picker effortColumn={<p>Reasoning</p>} />
+      </AccountAutoContext>,
+    );
+    await page.getByRole("button", { name: "Choose model" }).click();
+    await expect.element(page.getByPlaceholder("Search models...")).toBeVisible();
+    const auto = page.getByRole("button", { name: /^Auto/ }).element();
+    const content = document.querySelector<HTMLElement>("[data-model-picker-content]")!;
+    const popup = auto.closest<HTMLElement>('[role="dialog"]')!;
+    await vi.waitFor(() => {
+      const row = auto.getBoundingClientRect();
+      const columns = content.getBoundingClientRect();
+      expect(row.bottom).toBeLessThanOrEqual(columns.top);
+      // The rail starts at the popup's edge.
+      expect(columns.left - popup.getBoundingClientRect().left).toBeLessThan(4);
+      expect(row.height).toBeLessThan(48);
+    });
+  },
+);

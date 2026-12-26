@@ -124,7 +124,10 @@ import { useSelectedThreadRequests } from "../../state/use-selected-thread-reque
 import { useSelectedThreadWorktree } from "../../state/use-selected-thread-worktree";
 import { useMissingWorkspace } from "./useThreadWorkspace";
 import { threadComposerErrorsAtom } from "../../state/thread-composer-error";
-import { useThreadComposerState } from "../../state/use-thread-composer-state";
+import {
+  forgetSentAccountPick,
+  useThreadComposerState,
+} from "../../state/use-thread-composer-state";
 import type {
   ThreadStructure,
   ThreadStructureVisibleTurnItem,
@@ -1154,6 +1157,12 @@ function ThreadRouteContent(
 
   const handleResumeQueue = async () => {
     if (!selectedThread || missingWorkspace) return;
+    const accountPick = accountPickForDispatch({
+      supported: supportsAccountRouter(
+        routeEnvironmentRuntime?.serverConfig?.environment.capabilities,
+      ),
+      draftPick: composer.accountPick,
+    });
     const result = await resumeThread({
       thread: selectedThread,
       resumableRunId: composer.resumableRunId,
@@ -1161,12 +1170,7 @@ function ThreadRouteContent(
       runtimeMode: composer.runtimeMode ?? selectedThread.runtimeMode,
       interactionMode: composer.interactionMode ?? selectedThread.interactionMode,
       modelSelection: composer.modelSelection,
-      accountPick: accountPickForDispatch({
-        supported: supportsAccountRouter(
-          routeEnvironmentRuntime?.serverConfig?.environment.capabilities,
-        ),
-        draftPick: composer.accountPick,
-      }),
+      accountPick,
       messageId: MessageId.make(uuidv4()),
       createdAt: new Date().toISOString(),
       setRuntimeMode: setThreadRuntimeMode,
@@ -1184,6 +1188,10 @@ function ThreadRouteContent(
       }
       return;
     }
+    forgetSentAccountPick(
+      scopedThreadKey(selectedThread.environmentId, selectedThread.id),
+      accountPick,
+    );
     armAgentAwarenessLiveActivityForLocalWork({
       environmentId: selectedThread.environmentId,
       threadTitle: selectedThread.title,

@@ -1,3 +1,4 @@
+import { forgetSentAccountPick, readAccountPick } from "./accountPickSend";
 import { type M, msg, useGT, useMessages } from "gt-react";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import {
@@ -637,6 +638,8 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       runtimeMode,
       interactionMode: DEFAULT_INTERACTION_MODE,
     });
+    const threadRef = scopeThreadRef(environmentId, threadId);
+    const accountPick = readAccountPick(threadRef);
     const result =
       settingsResult._tag === "Failure"
         ? settingsResult
@@ -646,6 +649,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
               threadId,
               message: { messageId, role: "user", text, attachments: [] },
               modelSelection: context.selectedModelSelection,
+              ...(accountPick ? { accountPick } : {}),
               runtimeMode,
               interactionMode: DEFAULT_INTERACTION_MODE,
               createdAt,
@@ -662,6 +666,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         setThreadError(threadId, thrownErrorMessage(error, messages) ?? failureMessage);
       }
     } else {
+      forgetSentAccountPick(threadRef, accountPick);
       clearUsageLimitsFor(routeThreadKey);
     }
     sendInFlightRef.current = false;
