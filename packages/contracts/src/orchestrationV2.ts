@@ -3830,6 +3830,14 @@ const OrchestrationV2DelegatedTaskRequestCommand = Schema.Struct({
   createdAt: Schema.optional(Schema.DateTimeUtc),
 });
 
+const OrchestrationV2ProviderSwitchCommand = Schema.Struct({
+  type: Schema.Literal("provider.switch"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  modelSelection: ModelSelection,
+  accountPick: Schema.optional(OrchestrationV2AccountPick),
+});
+
 export const OrchestrationV2Command = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("thread.stop"),
@@ -4279,13 +4287,7 @@ export const OrchestrationV2Command = Schema.Union([
     targetRunId: Schema.NullOr(RunId),
   }),
 
-  Schema.Struct({
-    type: Schema.Literal("provider.switch"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    modelSelection: ModelSelection,
-    accountPick: Schema.optional(OrchestrationV2AccountPick),
-  }),
+  OrchestrationV2ProviderSwitchCommand,
 ]);
 export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
@@ -4305,6 +4307,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     ...fields,
     ...AccountNamed,
   })),
+  OrchestrationV2ProviderSwitchCommand.mapFields((fields) => ({ ...fields, ...AccountNamed })),
   // For the launch: the new thread is pinned, and its first message carries both.
   OrchestrationV2ThreadCreateCommand.mapFields((fields) => ({
     ...fields,

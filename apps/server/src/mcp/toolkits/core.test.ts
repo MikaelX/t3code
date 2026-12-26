@@ -761,6 +761,51 @@ it.effect("only a full-access client may change a thread's own agent mode", () =
   );
 });
 
+it.effect("0001 AC-6 an account named through t3_thread_configure is marked as named", () => {
+  const agentThreadId = ThreadId.make("agent-thread");
+  const switches: Array<unknown> = [];
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const result = yield* server
+      .callTool({
+        name: "t3_thread_configure",
+        arguments: {
+          threadId: agentThreadId,
+          modelSelection: { instanceId: "claude_second", model: "claude-fable-5-2" },
+        },
+      })
+      .pipe(
+        Effect.provideService(
+          McpInvocationContext.McpInvocationContext,
+          clientScope("full-access"),
+        ),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    expect(result.isError).toBe(false);
+    expect(switches).toMatchObject([{ type: "provider.switch", accountNamed: true }]);
+  }).pipe(
+    Effect.provide(
+      layerThreadServer({
+        seedThreads: [
+          {
+            ...McpToolAccessTestkit.liveThreadShell(agentThreadId, { activeRunId: null }),
+            projectId: ProjectId.make("project"),
+          },
+        ],
+        wrapThreads: (real) => ({
+          dispatch: (command) =>
+            "modelSelection" in command
+              ? Effect.sync(() => {
+                  switches.push(command);
+                  return { sequence: 7, storedEvents: [] };
+                })
+              : real.dispatch(command),
+        }),
+      }),
+    ),
+  );
+});
+
 it.effect("hides act-as-caller tools from a client caller", () =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;

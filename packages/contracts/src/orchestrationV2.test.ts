@@ -865,6 +865,15 @@ describe("0001 AC-6 account router commands", () => {
     });
     expect(decoded).not.toHaveProperty("accountFailoverOfRunId");
     expect(decoded).not.toHaveProperty("accountNamed");
+    expect(
+      decodeAccountCommand({
+        type: "provider.switch",
+        commandId: "command-1",
+        threadId: "thread-1",
+        modelSelection: { instanceId: "claude_a", model: "claude-opus-5-6" },
+        accountNamed: true,
+      }),
+    ).not.toHaveProperty("accountNamed");
   });
 });
 

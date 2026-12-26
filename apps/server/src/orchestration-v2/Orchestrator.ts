@@ -7232,12 +7232,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         case "provider.switch":
           return {
             ...thread,
-            // Only clients send provider.switch, so its accountPick is the user's.
-            ...(command.type === "provider.switch" && command.accountPick !== undefined
+            // accountPick only comes from a client; accountNamed only from the server.
+            ...(command.type === "provider.switch" &&
+            (command.accountPick !== undefined || "accountNamed" in command)
               ? {
                   accountRoute: {
                     ...thread.accountRoute,
-                    pinned: command.accountPick === "manual",
+                    pinned: pinnedAfter({
+                      pinned: thread.accountRoute?.pinned ?? false,
+                      pick: command.accountPick,
+                      named: "accountNamed" in command && command.accountNamed === true,
+                    }),
                   },
                 }
               : {}),
