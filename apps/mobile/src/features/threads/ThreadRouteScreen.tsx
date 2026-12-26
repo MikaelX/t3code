@@ -1,3 +1,7 @@
+import {
+  accountPickForDispatch,
+  supportsAccountRouter,
+} from "@t3tools/client-runtime/account-router";
 import * as Dialog from "../../components/ui/Dialog";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
@@ -1157,6 +1161,12 @@ function ThreadRouteContent(
       runtimeMode: composer.runtimeMode ?? selectedThread.runtimeMode,
       interactionMode: composer.interactionMode ?? selectedThread.interactionMode,
       modelSelection: composer.modelSelection,
+      accountPick: accountPickForDispatch({
+        supported: supportsAccountRouter(
+          routeEnvironmentRuntime?.serverConfig?.environment.capabilities,
+        ),
+        draftPick: composer.accountPick,
+      }),
       messageId: MessageId.make(uuidv4()),
       createdAt: new Date().toISOString(),
       setRuntimeMode: setThreadRuntimeMode,

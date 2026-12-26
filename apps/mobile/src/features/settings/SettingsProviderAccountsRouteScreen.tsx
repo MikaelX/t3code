@@ -20,6 +20,7 @@ import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilt
 import { SettingsScreen } from "./components/SettingsScreen";
 import { AddProviderSheet } from "./AddProviderSheet";
 import { TextGeneratorsSection } from "./TextGeneratorsSection";
+import { ProviderOrderSection } from "./ProviderOrderSection";
 import { ProvidersAdvancedSection } from "./ProvidersAdvancedSection";
 import { UpdateAllProviders } from "./UpdateAllProviders";
 import { UsageSourcesSection } from "./UsageSourcesSection";
@@ -107,6 +108,15 @@ export function SettingsProviderAccountsRouteScreen() {
             </EnvironmentMatrix>
           </>
         )}
+        {projectSelected
+          ? null
+          : online.map((environment) => (
+              <ProviderOrderSection
+                key={environment.environmentId}
+                environmentId={environment.environmentId}
+                label={environment.label}
+              />
+            ))}
         <UsageSourcesSection
           environments={environments}
           online={online}

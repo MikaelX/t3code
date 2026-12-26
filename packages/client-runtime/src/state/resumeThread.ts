@@ -1,3 +1,4 @@
+import type { OrchestrationV2AccountPick } from "@t3tools/contracts/orchestrationV2";
 import type {
   ResumeThreadQueueInput,
   SetThreadInteractionModeInput,
@@ -27,6 +28,8 @@ export async function resumeThread<E>(input: {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   readonly modelSelection: ModelSelection | null;
+  /** The draft's account choice, already gated on the `accountRouter` capability. */
+  readonly accountPick?: OrchestrationV2AccountPick | undefined;
   readonly messageId: MessageId;
   readonly createdAt: string;
   readonly setRuntimeMode: Command<SetThreadRuntimeModeInput, E>;
@@ -60,6 +63,7 @@ export async function resumeThread<E>(input: {
         threadId: thread.id,
         manualContinuationOfRunId: input.resumableRunId,
         ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
+        ...(input.accountPick ? { accountPick: input.accountPick } : {}),
         message: {
           messageId: input.messageId,
           role: "user",

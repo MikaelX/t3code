@@ -1,3 +1,4 @@
+import { nextDraftAccountPick } from "@t3tools/client-runtime/account-router";
 import {
   isAtomCommandInterrupted,
   runAtomCommand,
@@ -18,6 +19,7 @@ import { environmentThreadShells, threadEnvironment } from "./threads";
 import {
   releaseComposerDraftModelSelection,
   updateComposerDraftSettings,
+  getComposerDraftSnapshot,
 } from "./use-composer-drafts";
 
 /** Sets an existing thread's pick on the thread, so any next turn runs on it. */
@@ -39,7 +41,19 @@ export function selectThreadModel(
     getQueuedRunEdit(threadKey),
   );
   if (draftKey !== threadKey && isQueuedRunEditSaving(threadKey)) return;
-  updateComposerDraftSettings(draftKey, { modelSelection });
+  const draft = getComposerDraftSnapshot(draftKey);
+  updateComposerDraftSettings(draftKey, {
+    modelSelection,
+    accountPick: nextDraftAccountPick({
+      pickedInstanceId: modelSelection.instanceId,
+      shownInstanceId:
+        (
+          draft.modelSelection ??
+          appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref))?.modelSelection
+        )?.instanceId ?? null,
+      previous: draft.accountPick,
+    }),
+  });
   if (draftKey !== threadKey) return;
   const thread = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
   // Another instance replaces the live session, which may hold an open question; that pick

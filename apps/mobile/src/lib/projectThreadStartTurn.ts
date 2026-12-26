@@ -2,6 +2,7 @@ import { CommandId, MessageId, ThreadId, type ProjectId } from "@t3tools/contrac
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2AccountPick } from "@t3tools/contracts/orchestrationV2";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
@@ -27,6 +28,8 @@ export interface ProjectThreadStartTurnSpec {
   readonly context?: OrchestrationMessageContext;
   readonly uploadedAttachments: ReadonlyArray<UploadedMobileAttachment | ChatAttachment>;
   readonly modelSelection: ModelSelection;
+  /** The user's account choice, only for a server with the account router. */
+  readonly accountPick?: OrchestrationV2AccountPick | undefined;
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   readonly workspaceMode: "local" | "worktree";
@@ -60,6 +63,7 @@ export function buildProjectThreadStartTurnInput(
       attachments: spec.uploadedAttachments,
     },
     modelSelection: spec.modelSelection,
+    ...(spec.accountPick === undefined ? {} : { accountPick: spec.accountPick }),
     titleSeed: title,
     runtimeMode: spec.runtimeMode,
     interactionMode: spec.interactionMode,
