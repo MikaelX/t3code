@@ -1,3 +1,4 @@
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
@@ -540,6 +541,8 @@ export interface ComposerDraft {
   readonly modelSelection?: ModelSelection;
   /** The account choice this draft has not sent yet. */
   readonly accountPick?: "manual" | "auto";
+  /** The thread's account when the draft's account was chosen; absent in older drafts. */
+  readonly threadAccountId?: ProviderInstanceId;
   readonly runtimeMode?: RuntimeMode;
   readonly interactionMode?: ProviderInteractionMode;
   /** `/clear` armed this draft: its next message starts a fresh provider session. */
@@ -586,6 +589,7 @@ export type ComposerDraftSettingsUpdate = Pick<
   ComposerDraft,
   | "modelSelection"
   | "accountPick"
+  | "threadAccountId"
   | "runtimeMode"
   | "interactionMode"
   | "freshContext"
@@ -623,6 +627,7 @@ const ComposerDraftSchema = Schema.Struct({
   importedShareIds: Schema.optional(Schema.Array(Schema.String)),
   modelSelection: Schema.optional(ModelSelectionSchema),
   accountPick: Schema.optional(Schema.Literals(["manual", "auto"])),
+  threadAccountId: Schema.optional(ProviderInstanceId),
   runtimeMode: Schema.optional(RuntimeModeSchema),
   interactionMode: Schema.optional(ProviderInteractionModeSchema),
   freshContext: Schema.optional(Schema.Boolean),
@@ -2542,7 +2547,12 @@ export const composerDraftUploadSourcesAtom = Atom.make((get): ComposerDraftUplo
 
 type ComposerDraftSettings = Pick<
   ComposerDraft,
-  "modelSelection" | "accountPick" | "runtimeMode" | "interactionMode" | "freshContext"
+  | "modelSelection"
+  | "accountPick"
+  | "threadAccountId"
+  | "runtimeMode"
+  | "interactionMode"
+  | "freshContext"
 >;
 const EMPTY_DRAFT_SETTINGS: ComposerDraftSettings = {};
 const composerDraftSettingsAtom = Atom.family((draftKey: string) =>
@@ -2551,6 +2561,7 @@ const composerDraftSettingsAtom = Atom.family((draftKey: string) =>
     return {
       modelSelection: draft.modelSelection,
       accountPick: draft.accountPick,
+      threadAccountId: draft.threadAccountId,
       runtimeMode: draft.runtimeMode,
       interactionMode: draft.interactionMode,
       freshContext: draft.freshContext,
@@ -2560,6 +2571,7 @@ const composerDraftSettingsAtom = Atom.family((draftKey: string) =>
       (a: ComposerDraftSettings, b: ComposerDraftSettings) =>
         a.modelSelection === b.modelSelection &&
         a.accountPick === b.accountPick &&
+        a.threadAccountId === b.threadAccountId &&
         a.runtimeMode === b.runtimeMode &&
         a.interactionMode === b.interactionMode &&
         a.freshContext === b.freshContext,

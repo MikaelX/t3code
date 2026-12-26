@@ -7,6 +7,8 @@ import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 interface AccountDraft {
   readonly modelSelection?: ModelSelection;
   readonly accountPick?: OrchestrationV2AccountPick;
+  /** The thread's account when the draft's account was chosen. */
+  readonly threadAccountId?: ProviderInstanceId;
 }
 
 export function withModelPick<Draft extends AccountDraft>(
@@ -31,7 +33,12 @@ export function withModelPick<Draft extends AccountDraft>(
         null,
       previous: draft.accountPick,
     });
-  return { ...draft, modelSelection, ...(accountPick ? { accountPick } : {}) };
+  return {
+    ...draft,
+    modelSelection,
+    ...(accountPick ? { accountPick } : {}),
+    ...(account.threadInstanceId ? { threadAccountId: account.threadInstanceId } : {}),
+  };
 }
 
 /** A pick is spent by the send that carried it; one made since belongs to the next message. */
@@ -52,10 +59,11 @@ export function withoutStaleAccount<Draft extends AccountDraft>(
 ): Draft {
   const stale = isStaleDraftAccount({
     previousThreadInstanceId,
+    draftThreadInstanceId: draft.threadAccountId,
     threadInstanceId,
     draftInstanceId: draft.modelSelection?.instanceId ?? null,
   });
   if (!stale) return draft;
-  const { modelSelection: _, accountPick: __, ...rest } = draft;
+  const { modelSelection: _, accountPick: __, threadAccountId: ___, ...rest } = draft;
   return rest as Draft;
 }

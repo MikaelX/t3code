@@ -42,3 +42,13 @@ it("drops a draft account once the server moved the thread", () => {
   expect(withoutStaleAccount(draft, null, claude)).toBe(draft);
   expect(withoutStaleAccount(draft, claude, ProviderInstanceId.make("other"))).toEqual({});
 });
+
+it("drops a draft account the thread moved away from while it was off screen", () => {
+  const draft = withModelPick({}, on(work), { threadInstanceId: claude });
+  const third = ProviderInstanceId.make("third");
+  // First sight of the thread again: no previous account, only the one the draft was made on.
+  expect(withoutStaleAccount(draft, null, third)).not.toHaveProperty("modelSelection");
+  expect(withoutStaleAccount(draft, null, claude)).toBe(draft);
+  const old = { modelSelection: on(work), accountPick: "manual" as const };
+  expect(withoutStaleAccount(old, null, third)).toBe(old);
+});

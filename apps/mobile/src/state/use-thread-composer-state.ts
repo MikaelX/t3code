@@ -422,6 +422,8 @@ export function useThreadComposerState(input: {
     if (!accountRouterSupported || selectedThreadKey === null) return;
     const stale = isStaleDraftAccount({
       previousThreadInstanceId: previous,
+      // A dependency, because stored drafts may load after the thread is on screen.
+      draftThreadInstanceId: threadDraftSettings.threadAccountId,
       threadInstanceId,
       draftInstanceId:
         getComposerDraftSnapshot(selectedThreadKey).modelSelection?.instanceId ?? null,
@@ -430,9 +432,15 @@ export function useThreadComposerState(input: {
       updateComposerDraftSettings(selectedThreadKey, {
         modelSelection: undefined,
         accountPick: undefined,
+        threadAccountId: undefined,
       });
     }
-  }, [accountRouterSupported, selectedThreadKey, threadInstanceId]);
+  }, [
+    accountRouterSupported,
+    selectedThreadKey,
+    threadInstanceId,
+    threadDraftSettings.threadAccountId,
+  ]);
   const selectedThread = selectedThreadShell;
   const serverConfig = selectedEnvironmentRuntime?.serverConfig;
   const threadModelSelection = selectedThread
