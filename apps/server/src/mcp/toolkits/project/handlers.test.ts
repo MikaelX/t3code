@@ -631,6 +631,8 @@ it.effect("a launch with a model its provider does not advertise creates no thre
         modelSelection: { instanceId: "codex", model: "folder-local" },
       });
       expect(launched).toHaveLength(2);
+      // A named account pins the thread.
+      expect(launched.map((input) => input.accountNamed)).toEqual([true, true]);
     }),
   ),
 );
@@ -727,6 +729,8 @@ it.effect("a launch retried with the same clientRequestId replays the first one"
       yield* launch("fix-2");
       yield* launch(undefined);
       yield* launch(undefined);
+      // An inherited or default account is not named.
+      expect(launched.some((input) => "accountNamed" in input)).toBe(false);
       const ids = launched.map((input) => [input.commandId, input.threadId]);
       // The same key sends the same command and thread ids, which the launch
       // service replays instead of starting a second thread.

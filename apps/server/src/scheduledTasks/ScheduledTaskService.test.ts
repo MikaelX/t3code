@@ -1849,3 +1849,42 @@ it.effect(
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
+
+it.effect("a task's saved account is named at launch, unless an MCP caller only inherited it", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const launches = yield* Ref.make<ReadonlyArray<true | undefined>>([]);
+    const layer = makeScheduledTaskServiceLayer({
+      sql,
+      scheduler: { register: () => Effect.void },
+      decorateLaunch: (real) => ({
+        ...real,
+        launch: (input) =>
+          Ref.update(launches, (all) => [...all, input.accountNamed]).pipe(
+            Effect.as(makeStubLaunchResult(ThreadId.make("thread:named-account"), input)),
+          ),
+      }),
+    });
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      for (const creationSource of ["web", "mcp"] as const) {
+        const { task } = yield* service.upsert({
+          id: ScheduledTaskId.make(`task:account-${creationSource}`),
+          title: "Account",
+          prompt: "Run",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId: ProjectId.make("project:test"),
+          threadMode: "new_thread",
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          creationSource,
+        });
+        yield* service.runNow({ id: task.id });
+      }
+      assert.deepEqual(yield* Ref.get(launches), [true, undefined]);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
