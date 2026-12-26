@@ -7225,7 +7225,10 @@ it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
   });
   // The tests share a database: each starts after the blocks of the ones before ended.
   let slot = 0;
-  const setup = (key: string, create: { readonly accountNamed?: true } = {}) =>
+  const setup = (
+    key: string,
+    create: { readonly accountNamed?: true; readonly accountPick?: "manual" } = {},
+  ) =>
     Effect.gen(function* () {
       yield* TestClock.setTime((slot += 1) * 120_000);
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -7510,6 +7513,73 @@ it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
       assert.isTrue(first.thread.accountRoute?.pinned);
       assert.equal(first.runs[0]?.providerInstanceId, claudeInstanceId);
       assert.deepEqual(picks(first), []);
+    }),
+  );
+
+  it.effect("0001 AC-6 a launch with a manual pick pins the new thread", () =>
+    Effect.gen(function* () {
+      const thread = yield* setup("launch", { accountPick: "manual" });
+      const first = yield* thread.send();
+      assert.isTrue(first.thread.accountRoute?.pinned);
+      assert.equal(first.runs[0]?.providerInstanceId, claudeInstanceId);
+    }),
+  );
+
+  it.effect("0001 AC-6 a fork of a pinned thread stays pinned on its account", () =>
+    Effect.gen(function* () {
+      const thread = yield* setup("forked");
+      yield* thread.send({ instanceId: claudeInstanceId, accountPick: "manual" });
+      yield* thread.finish();
+      const source = yield* thread.orchestrator.getThreadProjection(thread.threadId);
+      // The source also carries a failover chain, which is not the fork's.
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            id: EventId.make("router:forked:chain"),
+            type: "thread.metadata-updated",
+            threadId: thread.threadId,
+            occurredAt: yield* DateTime.now,
+            payload: {
+              ...source.thread,
+              accountRoute: {
+                pinned: true,
+                failoverRunId: source.runs.at(-1)!.id,
+                failoverTried: [claudeSecondInstanceId],
+              },
+            },
+          },
+        ],
+      });
+      const forkId = ThreadId.make("router:forked:fork");
+      yield* thread.orchestrator.dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make("router:fork"),
+        sourceThreadId: thread.threadId,
+        targetThreadId: forkId,
+        sourcePoint: { type: "run", runId: source.runs.at(-1)!.id },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const fork = yield* thread.orchestrator.getThreadProjection(forkId);
+      assert.deepEqual(fork.thread.accountRoute, { pinned: true });
+    }),
+  );
+
+  it.effect("0001 AC-6 a provider switch pins and unpins with its pick", () =>
+    Effect.gen(function* () {
+      const thread = yield* setup("switch");
+      const switchTo = (accountPick: "manual" | "auto") =>
+        thread.orchestrator
+          .dispatch({
+            type: "provider.switch",
+            commandId: CommandId.make(`router:switch:${accountPick}`),
+            threadId: thread.threadId,
+            modelSelection: claudeSelection(claudeInstanceId),
+            accountPick,
+          })
+          .pipe(Effect.andThen(thread.orchestrator.getThreadProjection(thread.threadId)));
+      assert.isTrue((yield* switchTo("manual")).thread.accountRoute?.pinned);
+      assert.isFalse((yield* switchTo("auto")).thread.accountRoute?.pinned);
     }),
   );
 
