@@ -465,7 +465,10 @@ function projectedWorkEntry(
       return {
         ...common,
         label: item.message,
-        ...(item.level === "info" ? {} : { sourceActivityKind: "runtime.warning" }),
+        // The account router's choice is information, whatever level it was written with.
+        ...(item.level === "info" || item.accountRoutePick
+          ? {}
+          : { sourceActivityKind: "runtime.warning" }),
       };
     case "error": {
       const presentation = providerErrorPresentation(item, resolve, locale);

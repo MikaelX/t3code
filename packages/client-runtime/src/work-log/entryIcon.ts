@@ -111,7 +111,10 @@ export function workEntryIconName(entry: WorkLogPresentationEntry): WorkEntryIco
     }
   }
   if (entry.itemType === "system_notice") {
-    return payload?.type === "system_notice" && payload.level === "info" ? "zap" : "circle-alert";
+    return payload?.type === "system_notice" &&
+      (payload.level === "info" || payload.accountRoutePick)
+      ? "zap"
+      : "circle-alert";
   }
   if (entry.itemType === "user_input_request" || entry.itemType === "approval_request") {
     return "message-circle";

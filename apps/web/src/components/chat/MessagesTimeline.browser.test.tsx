@@ -3316,3 +3316,24 @@ it("[0001 AC-9] says which account was chosen and why, with and without a handof
     );
   });
 });
+
+it("[0001 AC-9] draws an account choice as information, not as a warning", async () => {
+  setup();
+  const { container } = await renderTimeline(
+    deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: [
+        v2Item("system_notice", {
+          message: "Account chosen",
+          level: "warning",
+          updatedAt: DateTime.makeUnsafe(CREATED_AT),
+          accountRoutePick: { instanceId: "claude_work", reason: "usage_limit_failure" },
+        }),
+      ],
+      optimisticMessages: [],
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(container.textContent).toContain("Using claude_work after a usage limit"),
+  );
+  expect(container.querySelector('[class*="text-warning"]')).toBeNull();
+});
