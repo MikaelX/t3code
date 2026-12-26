@@ -7733,6 +7733,29 @@ it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
     }),
   );
 
+  it.effect("0001 AC-3 an active run or no opted-in account leaves the thread alone", () =>
+    Effect.gen(function* () {
+      const thread = yield* setup("unmoved");
+      yield* thread.send();
+      // The top account is now out of quota, but its run has not ended.
+      routerUsedPercent.set(claudeSecondInstanceId, 99);
+      const running = yield* thread.send();
+      assert.equal(running.thread.providerInstanceId, claudeSecondInstanceId);
+      assert.equal(running.runs.at(-1)?.providerInstanceId, claudeSecondInstanceId);
+      const off = yield* setup("off", { accountNamed: true });
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* settings.updateSettings({
+        providerInstances: {
+          [claudeInstanceId]: { driver: claudeDriver },
+          [claudeSecondInstanceId]: { driver: claudeDriver },
+        },
+      });
+      const sent = yield* off.send();
+      assert.equal(sent.thread.providerInstanceId, claudeInstanceId);
+      assert.deepEqual(picks(sent), []);
+    }),
+  );
+
   it.effect("0001 AC-6 an account named by a delegation pins the child thread", () =>
     Effect.gen(function* () {
       const parent = yield* setup("delegation");
