@@ -8132,6 +8132,61 @@ it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
       );
     }),
   );
+
+  /** Lets the worker's forked subscriptions read what was published. */
+  const settle = Effect.forEach(Array.from({ length: 200 }), () => Effect.yieldNow, {
+    discard: true,
+  });
+
+  it.effect.each([{ source: "a usage refresh" }, { source: "a window reset" }])(
+    "0001 AC-5 a limited thread moves as soon as $source frees a target",
+    ({ source }) =>
+      Effect.gen(function* () {
+        const thread = yield* setup(`wake-${source}`);
+        const sweep = yield* makeSweep;
+        yield* thread.send();
+        yield* thread.finish(true, true);
+        const now = yield* DateTime.now;
+        routerUsedPercent.set(claudeInstanceId, 99);
+        if (source === "a window reset") {
+          routerResetsAt.set(
+            claudeInstanceId,
+            DateTime.formatIso(DateTime.add(now, { minutes: 3 })),
+          );
+        }
+        const attempts = () =>
+          sweep.attempts.filter((attempt) => attempt.threadId === thread.threadId).length;
+        for (let tick = 0; tick < 3; tick += 1) {
+          yield* settle;
+          yield* sweep.run;
+        }
+        assert.equal(attempts(), 0);
+        if (source === "a window reset") {
+          yield* TestClock.adjust("4 minutes");
+        } else {
+          routerUsedPercent.set(claudeInstanceId, 10);
+          yield* PubSub.publish(routerProviderChanges, []);
+          yield* settle;
+        }
+        yield* sweep.run;
+        assert.equal(attempts(), 1);
+      }),
+  );
+
+  it.effect("0001 AC-6 a named selection of the current account pins the thread", () =>
+    Effect.gen(function* () {
+      const thread = yield* setup("configure");
+      yield* thread.orchestrator.dispatch({
+        type: "thread.model-selection.set",
+        commandId: CommandId.make("router:configure"),
+        threadId: thread.threadId,
+        modelSelection: claudeSelection(claudeInstanceId),
+        accountNamed: true,
+      });
+      const projection = yield* thread.orchestrator.getThreadProjection(thread.threadId);
+      assert.isTrue(projection.thread.accountRoute?.pinned);
+    }),
+  );
 });
 
 const layerRouterSharedHomeTest = layerRouterTestWith(
