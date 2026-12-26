@@ -340,7 +340,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             commandId: yield* newCommandId(),
             modelSelection,
             // The caller chose this account, so the router leaves the thread on it.
-            ...(type === "provider.switch" ? { accountNamed: true as const } : {}),
+            accountNamed: true as const,
           })
           .pipe(Effect.mapError(dispatchFailure));
         return { sequence: result.sequence };
