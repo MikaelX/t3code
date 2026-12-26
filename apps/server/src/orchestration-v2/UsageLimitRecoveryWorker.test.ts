@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as Clock from "effect/Clock";
@@ -44,7 +45,7 @@ import {
   turnItemUpdatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
-import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import { failoverCommand, limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
 it.effect("idle sweeps skip SQL until the next wake time or a relevant event", () =>
   Effect.gen(function* () {
@@ -446,4 +447,83 @@ describe("limitRecoveryCommand arming", () => {
         }).pipe(Effect.provide(layerTest));
       }),
   );
+});
+
+describe("failoverCommand", () => {
+  const first = ProviderInstanceId.make("claude_one");
+  const second = ProviderInstanceId.make("claude_two");
+  const third = ProviderInstanceId.make("claude_three");
+  const driver = ProviderDriverKind.make("claudeAgent");
+  const snapshot = (instanceId: ProviderInstanceId): ServerProvider => ({
+    instanceId,
+    driver,
+    enabled: true,
+    installed: true,
+    version: "1",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-10-19T12:00:00.000Z",
+    models: [{ slug: "claude-fable-5-2", name: "Fable", isCustom: false, capabilities: null }],
+    slashCommands: [],
+    skills: [],
+  });
+  const account = { driver, useInAccountRouter: true };
+  const input: Parameters<typeof failoverCommand>[1] = {
+    settings: {
+      providerInstances: { [first]: account, [second]: account, [third]: account },
+      projectSettingsOverrides: {},
+    },
+    providers: [snapshot(first), snapshot(second), snapshot(third)],
+    order: [first, second, third],
+    blocks: [],
+    now: nowMs,
+  };
+  const candidate: ProjectionStore.ProjectionAccountFailoverCandidate = {
+    threadId: ThreadId.make("thread:limited"),
+    projectId: ProjectId.make("project:limited"),
+    runId: RunId.make("run:limited"),
+    instanceId: first,
+    modelSelection: { instanceId: first, model: "claude-fable-5-2" },
+    failoverTried: [],
+  };
+
+  it("0001 AC-4 continues on another account without a reset time", () => {
+    assert.deepEqual(failoverCommand(candidate, input), {
+      type: "message.dispatch",
+      commandId: CommandId.make("account-failover:thread:limited:run:limited"),
+      messageId: MessageId.make("account-failover:thread:limited:run:limited"),
+      threadId: candidate.threadId,
+      text: "Continue where you left off.",
+      attachments: [],
+      modelSelection: { instanceId: second, model: "claude-fable-5-2" },
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "agent",
+      creationSource: "server",
+      accountFailoverOfRunId: candidate.runId,
+    });
+  });
+
+  it("0001 AC-5 never targets an account the chain left, a blocked one or one opted out", () => {
+    const target = (overrides: Partial<typeof candidate>, extra: Partial<typeof input> = {}) => {
+      const command = failoverCommand({ ...candidate, ...overrides }, { ...input, ...extra });
+      return command?.type === "message.dispatch" ? command.modelSelection?.instanceId : null;
+    };
+    assert.equal(target({ failoverTried: [second] }), third);
+    assert.isNull(target({ failoverTried: [second, third] }));
+    assert.equal(
+      target({}, { blocks: [{ instanceId: second, model: null, until: nowMs + 1 }] }),
+      third,
+    );
+    assert.isNull(
+      target(
+        {},
+        {
+          settings: {
+            providerInstances: { [first]: { driver }, [second]: account, [third]: account },
+            projectSettingsOverrides: {},
+          } as typeof input.settings,
+        },
+      ),
+    );
+  });
 });

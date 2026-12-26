@@ -26,6 +26,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
+  type OrchestrationV2AppThread,
   type OrchestrationV2DelegatedFrom,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2TurnItem,
@@ -49,6 +50,7 @@ import * as Schema from "effect/Schema";
 import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
+import * as TestClock from "effect/testing/TestClock";
 import { historicalMessage, limitCommandOutput } from "@t3tools/provider-core/server/handoffBudget";
 import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
@@ -9429,6 +9431,95 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         },
       });
       assert.include(yield* projectionStore.getRecoveryThreadIds("runtime"), childThreadId);
+    }),
+  );
+
+  it.effect("0001 AC-4 AC-5 finds usage-limit failures of the last hour to fail over", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      yield* TestClock.setTime(Date.parse("2026-10-19T12:00:00.000Z"));
+      const now = yield* DateTime.now;
+      const seed = Effect.fnUntraced(function* (
+        key: string,
+        options: {
+          readonly minutesAgo?: number;
+          readonly thread?: Partial<OrchestrationV2AppThread>;
+        } = {},
+      ) {
+        const threadId = ThreadId.make(`failover:${key}`);
+        const runId = RunId.make(`failover:${key}:run`);
+        const rootNodeId = NodeId.make(`failover:${key}:root`);
+        const endedAt = DateTime.subtract(now, { minutes: options.minutesAgo ?? 5 });
+        yield* store.apply(
+          threadCreatedEvent(
+            `event:failover:${key}:thread`,
+            makeThread(threadId, endedAt, options.thread),
+            endedAt,
+          ),
+        );
+        yield* store.apply(
+          runEvent(
+            `event:failover:${key}:run`,
+            "run.created",
+            makeRun(threadId, runId, endedAt, {
+              status: "failed",
+              completedAt: endedAt,
+              rootNodeId,
+            }),
+            endedAt,
+          ),
+        );
+        // No reset time: failover does not need one.
+        yield* store.apply(
+          turnItemUpdatedEvent(
+            `event:failover:${key}:error`,
+            makeTurnItem(threadId, TurnItemId.make(`failover:${key}:error`), endedAt, {
+              type: "error",
+              runId,
+              nodeId: rootNodeId,
+              ordinal: 2,
+              status: "failed",
+              title: "Usage limit reached",
+              failure: {
+                class: "usage_limit",
+                message: "Plan limit reached.",
+                resetAt: null,
+                code: "usageLimitExceeded",
+                retryable: null,
+              },
+            }),
+            endedAt,
+          ),
+        );
+        return { threadId, runId };
+      });
+      const found = yield* seed("open");
+      const tried = yield* seed("tried", {
+        thread: {
+          accountRoute: { pinned: false, failoverTried: [ProviderInstanceId.make("claude_old")] },
+        },
+      });
+      yield* seed("old", { minutesAgo: 61 });
+      yield* seed("pinned", { thread: { accountRoute: { pinned: true } } });
+      yield* seed("done", {
+        thread: {
+          accountRoute: { pinned: false, failoverRunId: RunId.make("failover:done:run") },
+        },
+      });
+      yield* seed("settled", { thread: { settledOverride: "settled" } });
+      yield* seed("archived", { thread: { archivedAt: now } });
+
+      const candidates = (yield* store.getAccountFailoverCandidates({ now })).filter((row) =>
+        row.threadId.startsWith("failover:"),
+      );
+      assert.deepEqual(
+        candidates.map((row) => [row.threadId, row.runId, row.failoverTried]),
+        [
+          [found.threadId, found.runId, []],
+          [tried.threadId, tried.runId, [ProviderInstanceId.make("claude_old")]],
+        ],
+      );
+      assert.equal(candidates[0]!.instanceId, candidates[0]!.modelSelection.instanceId);
     }),
   );
 
