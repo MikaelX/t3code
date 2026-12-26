@@ -1,11 +1,12 @@
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { createPortal } from "react-dom";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { OwnerWindowContext } from "../../lib/ownerWindow";
+import "~/index.css";
 import { act, render } from "../../../test/render";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { PortalContainerContext } from "../ui/portal-container";
@@ -14,7 +15,13 @@ import { ProviderModelPicker } from "./ProviderModelPicker";
 
 const instanceId = ProviderInstanceId.make("codex");
 
-function Picker({ keybindings = [] }: { keybindings?: ResolvedKeybindingsConfig }) {
+function Picker({
+  keybindings = [],
+  effortColumn,
+}: {
+  keybindings?: ResolvedKeybindingsConfig;
+  effortColumn?: ReactNode;
+}) {
   const [model, setModel] = useState("original");
   return (
     <>
@@ -40,6 +47,7 @@ function Picker({ keybindings = [] }: { keybindings?: ResolvedKeybindingsConfig 
           },
         ])}
         keybindings={keybindings}
+        {...(effortColumn ? { effortColumn } : {})}
         modelOptionsByInstance={
           new Map([
             [
@@ -159,4 +167,29 @@ it("has no Auto entry without an account router", async () => {
   await page.getByRole("button", { name: "Choose model" }).click();
   await expect.element(page.getByPlaceholder("Search models...")).toBeVisible();
   expect(page.getByRole("button", { name: /^Auto/ }).query()).toBeNull();
+});
+
+it.each([
+  [1200, "wide"],
+  [420, "narrow"],
+] as const)("[0001 AC-9] shows Auto as a row above the columns at %ipx (%s)", async (width) => {
+  await page.viewport(width, 900);
+  await using _screen = await render(
+    <AccountAutoContext value={{ selected: true, onSelect: () => undefined }}>
+      <Picker effortColumn={<p>Reasoning</p>} />
+    </AccountAutoContext>,
+  );
+  await page.getByRole("button", { name: "Choose model" }).click();
+  await expect.element(page.getByPlaceholder("Search models...")).toBeVisible();
+  const auto = page.getByRole("button", { name: /^Auto/ }).element();
+  const content = document.querySelector<HTMLElement>("[data-model-picker-content]")!;
+  const popup = auto.closest<HTMLElement>('[role="dialog"]')!;
+  await vi.waitFor(() => {
+    const row = auto.getBoundingClientRect();
+    const columns = content.getBoundingClientRect();
+    expect(row.bottom).toBeLessThanOrEqual(columns.top);
+    // The rail starts at the popup's edge.
+    expect(columns.left - popup.getBoundingClientRect().left).toBeLessThan(4);
+    expect(row.height).toBeLessThan(48);
+  });
 });
