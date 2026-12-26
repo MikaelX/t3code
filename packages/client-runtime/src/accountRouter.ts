@@ -9,7 +9,10 @@ import type {
   OrchestrationV2AccountRouteReason,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { resolveProjectProviderInstanceEnabled, type ServerSettings } from "@t3tools/contracts/settings";
+import {
+  resolveProjectProviderInstanceEnabled,
+  type ServerSettings,
+} from "@t3tools/contracts/settings";
 import { type M, mSource, msg } from "gt-i18n";
 
 type RouterSettings = Pick<
@@ -193,7 +196,9 @@ export function accountRouteReasonLabel(
     case "manual_order":
       return resolve(msg`Using ${{ account }}: next in your account order`);
     case "weekly_low":
-      return resolve(msg`Using ${{ account }}: the previous account's weekly limit is almost used up`);
+      return resolve(
+        msg`Using ${{ account }}: the previous account's weekly limit is almost used up`,
+      );
     case "session_exhausted":
       return resolve(msg`Using ${{ account }}: the previous account reached its session limit`);
     case "usage_limit_failure":

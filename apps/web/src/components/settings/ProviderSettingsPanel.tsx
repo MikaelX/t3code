@@ -1,6 +1,31 @@
 import { backgroundActivityOverrideSettings } from "@t3tools/client-runtime/provider-advanced";
 import { isProviderUpdateActive } from "@t3tools/client-runtime/provider-update";
 import { SettingsGroup } from "./SettingsGroup";
+import {
+  closestCenter,
+  DndContext,
+  type DragEndEvent,
+  KeyboardSensor,
+  PointerSensor,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
+import { restrictToParentElement } from "@dnd-kit/modifiers";
+import {
+  rectSortingStrategy,
+  SortableContext,
+  sortableKeyboardCoordinates,
+  useSortable,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import {
+  heldProviderOrder,
+  moveProviderInOrder,
+  orderByProviderOrder,
+  type PendingProviderOrder,
+  settleProviderOrder,
+  supportsAccountRouter,
+} from "@t3tools/client-runtime/account-router";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import type { AcpRegistryUrlAuthAction } from "@t3tools/contracts/acpRegistry";
 import {
@@ -73,7 +98,7 @@ import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Result from "effect/Result";
 import { useNavigate, useRouter } from "@tanstack/react-router";
-import { InfoIcon, PlusIcon } from "lucide-react";
+import { GripVerticalIcon, InfoIcon, PlusIcon } from "lucide-react";
 import { type ComponentProps, useContext, useRef, useState, type ReactNode } from "react";
 import { getMessages, plural, T, useGT, useMessages, Var } from "gt-react";
 
@@ -379,6 +404,15 @@ export function EnvironmentProviderSettings({
     );
   const persistProviderInstance = usePersistEnvironmentProviderInstanceMutation(environmentId);
   const serverProviders = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
+  // Hide the router controls on older servers that ignore them.
+  const supportsRouter = useAtomValue(serverEnvironment.configValueAtom(environmentId), (config) =>
+    supportsAccountRouter(config?.environment.capabilities),
+  );
+  const [pendingOrder, setPendingOrder] = useState<PendingProviderOrder | null>(null);
+  const reorderSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
   // Hide overrides on older servers that silently ignore providerInstances patches.
   const supportsProjectProviderOverrides = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
@@ -524,11 +558,46 @@ export function EnvironmentProviderSettings({
     },
   );
 
-  const rows = deriveProviderInstanceRows(settings, serverProviders, openInstanceId);
+  const baseRows = deriveProviderInstanceRows(settings, serverProviders, openInstanceId);
+  const heldOrder = heldProviderOrder(pendingOrder, settings.providerOrder);
+  // Dropped during render so a stale order never outlives the save it was for.
+  if (pendingOrder !== null && heldOrder === null) setPendingOrder(null);
+  const providerOrder = heldOrder ?? settings.providerOrder;
+  const rows = supportsRouter
+    ? orderByProviderOrder(baseRows, providerOrder, (row) => row.instanceId)
+    : baseRows;
   // A provider that was asked for but is gone is not swapped for another account.
   const openRow = rows.find(
     (row) => openInstanceId === undefined || row.instanceId === openInstanceId,
   );
+
+  const canReorder = supportsRouter && !readOnly && canWriteSettings && canManageProviders;
+  const rowIds = rows.map((row) => row.instanceId);
+  const reorder = useStableCallback((event: DragEndEvent) => {
+    if (event.over === null || event.active.id === event.over.id) return;
+    // Every known provider in shown order, so a save keeps the place of those not listed here.
+    const known = orderByProviderOrder(
+      [...new Set([...serverProviders.map((provider) => provider.instanceId), ...rowIds])],
+      providerOrder,
+      (id) => id,
+    );
+    const next = moveProviderInOrder(
+      known,
+      rowIds,
+      rowIds.indexOf(event.active.id as ProviderInstanceId),
+      rowIds.indexOf(event.over.id as ProviderInstanceId),
+    );
+    // With none chosen the first row is open; pin it so a reorder does not swap it.
+    if (openInstanceId === undefined && openRow) onOpenInstance(openRow.instanceId);
+    const pending = { order: next, saved: false };
+    setPendingOrder(pending);
+    const settle = (succeeded: boolean) =>
+      setPendingOrder((current) => settleProviderOrder(current, pending, succeeded));
+    updateSettings(
+      { providerOrder: next },
+      { onSaved: () => settle(true), onFailed: () => settle(false) },
+    );
+  });
 
   const updateInstance = useStableCallback(
     async (
@@ -676,6 +745,7 @@ export function EnvironmentProviderSettings({
     return (
       <ProviderInstanceEntry
         key={row.instanceId}
+        supportsAccountRouter={supportsRouter}
         environmentId={environmentId}
         environmentLabel={environmentLabel}
         instanceId={row.instanceId}
@@ -767,7 +837,31 @@ export function EnvironmentProviderSettings({
                   aria-label={gt`Providers`}
                   className="flex w-max gap-0.5 p-1.5 @min-[48rem]/providers:w-full @min-[48rem]/providers:flex-col"
                 >
-                  {rows.map(renderRow)}
+                  {canReorder && rows.length > 1 ? (
+                    <DndContext
+                      sensors={reorderSensors}
+                      collisionDetection={closestCenter}
+                      modifiers={[restrictToParentElement]}
+                      onDragEnd={reorder}
+                    >
+                      <SortableContext items={rowIds} strategy={rectSortingStrategy}>
+                        {rows.map((row, index) => (
+                          <SortableProviderRow
+                            key={row.instanceId}
+                            id={row.instanceId}
+                            name={providerInstanceName(
+                              row.explicitInstance ?? { driver: row.driver },
+                            )}
+                            position={index + 1}
+                          >
+                            {renderRow(row)}
+                          </SortableProviderRow>
+                        ))}
+                      </SortableContext>
+                    </DndContext>
+                  ) : (
+                    rows.map(renderRow)
+                  )}
                 </nav>
               </ScrollArea>
             </div>
@@ -923,6 +1017,49 @@ export function EnvironmentProviderSettings({
   );
 }
 
+/** A list row with a handle to drag it, or to move it with the keyboard. */
+function SortableProviderRow({
+  id,
+  name,
+  position,
+  children,
+}: {
+  readonly id: ProviderInstanceId;
+  readonly name: string;
+  readonly position: number;
+  readonly children: ReactNode;
+}) {
+  const gt = useGT();
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    setActivatorNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id });
+  return (
+    <div
+      ref={setNodeRef}
+      style={{ transform: CSS.Translate.toString(transform), transition }}
+      className={cn("flex items-center", isDragging && "relative z-20 rounded-lg bg-background")}
+    >
+      <button
+        type="button"
+        ref={setActivatorNodeRef}
+        {...attributes}
+        {...listeners}
+        aria-label={gt`Reorder ${{ provider: name }}, position ${{ position }}`}
+        className="flex size-6 shrink-0 cursor-grab touch-none items-center justify-center rounded text-muted-foreground/70 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:cursor-grabbing"
+      >
+        <GripVerticalIcon aria-hidden className="size-3.5" />
+      </button>
+      <div className="min-w-0 flex-1">{children}</div>
+    </div>
+  );
+}
+
 interface ProviderInstanceRowActions {
   readonly acceptUrlAuthentication: (
     instanceId: ProviderInstanceId,
@@ -949,6 +1086,7 @@ const NO_MODELS: ReadonlyArray<string> = [];
 
 /** Stable props let this boundary return cached cards even when settings rebuild parent row elements. */
 function ProviderInstanceEntry({
+  supportsAccountRouter,
   environmentId,
   environmentLabel,
   instanceId,
@@ -970,6 +1108,7 @@ function ProviderInstanceEntry({
   actions,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly supportsAccountRouter: boolean;
   readonly environmentLabel: string;
   readonly instanceId: ProviderInstanceId;
   readonly driver: ProviderDriverKind;
@@ -1132,6 +1271,7 @@ function ProviderInstanceEntry({
 
   return (
     <ProviderInstanceDetail
+      supportsAccountRouter={supportsAccountRouter}
       environmentId={environmentId}
       instanceId={instanceId}
       instance={instance}

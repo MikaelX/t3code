@@ -33,6 +33,7 @@ const state = vi.hoisted(() => ({
   mutateProviderInstance: vi.fn(),
   confirm: vi.fn<() => Promise<boolean>>(),
   openInstance: vi.fn(),
+  config: null as unknown,
 }));
 
 vi.mock(import("../../state/server"), async (original) => {
@@ -40,7 +41,8 @@ vi.mock(import("../../state/server"), async (original) => {
   const { Atom } = await import("effect/reactivity");
   const providers = Atom.make<ReadonlyArray<ServerProvider>>([]).pipe(Atom.keepAlive);
   state.providers = providers;
-  const config = Atom.make(null);
+  const config = Atom.make<unknown>(null).pipe(Atom.keepAlive);
+  state.config = config;
   const providerAuth = Atom.make(null);
   state.providerAuthQuery = providerAuth;
   const commandLabels = {
@@ -239,7 +241,16 @@ async function setup() {
   state.uninstall.mockReset().mockResolvedValue(AsyncResult.success({}));
   state.acceptUrlAuth.mockReset().mockResolvedValue(AsyncResult.success({ accepted: true }));
   await setProviders([]);
+  await setAccountRouterSupport(false);
 }
+
+const setAccountRouterSupport = (supported: boolean) =>
+  act(async () =>
+    appAtomRegistry.set(
+      state.config as Atom.Writable<unknown>,
+      supported ? { environment: { capabilities: { accountRouter: true } } } : null,
+    ),
+  );
 
 describe("EnvironmentProviderSettings routing", () => {
   it("does not substitute another account when the requested instance was removed", async () => {
@@ -513,5 +524,66 @@ describe("EnvironmentProviderSettings instance removal", () => {
         () => appAtomRegistry.get(providerManualRefreshStampAtom(environmentId))?.serverCheckedAt,
       )
       .toBe(concurrentCheckedAt);
+  });
+});
+
+describe("EnvironmentProviderSettings account router", () => {
+  const driver = ProviderDriverKind.make("claudeAgent");
+  const workId = ProviderInstanceId.make("claude_work");
+  const homeId = ProviderInstanceId.make("claude_home");
+  const accounts = {
+    ...DEFAULT_UNIFIED_SETTINGS,
+    providerInstances: {
+      [workId]: { driver, displayName: "Work account" },
+      [homeId]: { driver, displayName: "Home account" },
+    },
+  };
+  const names = () =>
+    page
+      .getByRole("navigation", { name: "Providers" })
+      .element()
+      .textContent!.match(/(Work|Home) account/g);
+
+  it("[0001 AC-8] shows the saved order and saves a keyboard reorder", async () => {
+    await setup();
+    await setAccountRouterSupport(true);
+    state.settings = { ...accounts, providerOrder: [homeId, workId] };
+    await using _screen = await render(panel({ openInstanceId: workId }));
+
+    expect(names()).toEqual(["Home account", "Work account"]);
+    const handle = page.getByRole("button", { name: "Reorder Work account, position 2" });
+    (handle.element() as HTMLElement).focus();
+    await userEvent.keyboard(" ");
+    await userEvent.keyboard("{ArrowUp}");
+    await userEvent.keyboard(" ");
+
+    await vi.waitFor(() => expect(state.updateSettings).toHaveBeenCalledOnce());
+    const order = state.updateSettings.mock.calls[0]![0].providerOrder as string[];
+    expect(order.indexOf(workId)).toBeLessThan(order.indexOf(homeId));
+    expect(names()).toEqual(["Work account", "Home account"]);
+  });
+
+  it("[0001 AC-9] turns an account on for the router", async () => {
+    await setup();
+    await setAccountRouterSupport(true);
+    state.settings = accounts;
+    await using _screen = await render(panel({ openInstanceId: workId }));
+
+    await userEvent.click(page.getByRole("switch", { name: "Use Work account in account router" }));
+
+    await vi.waitFor(() => expect(state.mutateProviderInstance).toHaveBeenCalledOnce());
+    expect(state.mutateProviderInstance.mock.calls[0]![0]).toMatchObject({
+      instanceId: workId,
+      instance: { useInAccountRouter: true },
+    });
+  });
+
+  it("hides the router controls on a server without it", async () => {
+    await setup();
+    state.settings = accounts;
+    await using _screen = await render(panel({ openInstanceId: workId }));
+
+    expect(page.getByRole("switch", { name: /account router/ }).query()).toBeNull();
+    expect(page.getByRole("button", { name: /^Reorder/ }).query()).toBeNull();
   });
 });
