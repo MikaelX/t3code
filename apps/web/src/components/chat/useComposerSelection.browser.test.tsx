@@ -286,7 +286,7 @@ function ComposerPick({ thread }: { thread: EnvironmentThreadShell }) {
     <ComposerModelPicker
       environmentId={null}
       activeInstanceId={cursor}
-      model={stored.model}
+      model={thread.modelSelection.model}
       lockedProvider={null}
       instanceEntries={deriveProviderInstanceEntries(providers)}
       keybindings={[]}
@@ -295,16 +295,22 @@ function ComposerPick({ thread }: { thread: EnvironmentThreadShell }) {
       multipleModelsEnabled={false}
       multipleModelSelections={null}
       onMultipleModelSelectionsChange={() => {}}
-      selectedModelSelection={stored}
+      selectedModelSelection={thread.modelSelection}
       onProviderModelSelect={onProviderModelSelectStable}
     />
   );
 }
 
-it("[0001 AC-9] sends the pin of the shown account chosen through the composer's picker", async () => {
+it.each([
+  { picks: "another model", current: stored.model },
+  { picks: "the model already shown", current: "auto-smart" },
+])("[0001 AC-9] pins the shown account when its rail entry picks $picks", async ({ current }) => {
   const { setModelSelection } = setup();
   setModelSelection.mockResolvedValue(AsyncResult.success(undefined));
-  const thread = cursorThread("thread-composer-pin");
+  const thread = {
+    ...cursorThread(`thread-composer-pin-${current}`),
+    modelSelection: createModelSelection(cursor, current),
+  };
   const threadRef = scopeThreadRef(environmentId, thread.id);
   appAtomRegistry.set(shellAtom(thread.id), thread);
   await using _screen = await render(

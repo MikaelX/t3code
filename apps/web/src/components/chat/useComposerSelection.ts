@@ -194,12 +194,28 @@ export function useComposerSelection(input: ComposerSelectionInput) {
       activeThread.modelSelection.instanceId;
     const shownSelection =
       draft?.modelSelectionByProvider[shownInstanceId] ?? activeThread.modelSelection;
+    const saveAccountPick = () => {
+      const pickKey = composerTargetKey(composerDraftTarget);
+      const picks = useAccountPickStore.getState();
+      picks.setThreadAccount(pickKey, activeThread.providerInstanceId ?? null);
+      picks.setPick(
+        pickKey,
+        nextDraftAccountPick({
+          pickedInstanceId: instanceId,
+          shownInstanceId,
+          previous: picks.picks[pickKey],
+          pinAccount: options?.pinAccount,
+        }),
+      );
+    };
     if (
       !resolvedModel ||
       (instanceId === shownInstanceId &&
         shownSelection.instanceId === instanceId &&
         shownSelection.model === resolvedModel)
     ) {
+      // The model stays, but the tap may still pin the account "Auto" had chosen.
+      if (resolvedModel && options?.pinAccount) saveAccountPick();
       // Re-picking the shown model keeps its options and saves it again if that save failed.
       if (resolvedModel && !isLocalDraftThread) applyThreadModelPick(composerDraftTarget);
       if (options?.focusComposer !== false) scheduleComposerFocus();
@@ -249,18 +265,7 @@ export function useComposerSelection(input: ComposerSelectionInput) {
       replaceOptions: true,
     });
     setStickyComposerModelSelection(nextModelSelection);
-    const pickKey = composerTargetKey(composerDraftTarget);
-    const picks = useAccountPickStore.getState();
-    picks.setThreadAccount(pickKey, activeThread.providerInstanceId ?? null);
-    picks.setPick(
-      pickKey,
-      nextDraftAccountPick({
-        pickedInstanceId: instanceId,
-        shownInstanceId,
-        previous: picks.picks[pickKey],
-        pinAccount: options?.pinAccount,
-      }),
-    );
+    saveAccountPick();
     if (!isLocalDraftThread) applyThreadModelPick(composerDraftTarget);
     if (options?.focusComposer !== false) scheduleComposerFocus();
   };
