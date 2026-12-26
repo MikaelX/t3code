@@ -1,0 +1,44 @@
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { expect, it } from "vite-plus/test";
+
+import {
+  withModelPick,
+  withoutSentAccountPick,
+  withoutStaleAccount,
+} from "./composerAccountPick.ts";
+
+const claude = ProviderInstanceId.make("claude");
+const work = ProviderInstanceId.make("work");
+const on = (instanceId: ProviderInstanceId, model = "opus"): ModelSelection => ({
+  instanceId,
+  model,
+});
+
+it("pins another account, keeps the choice on the same one and takes Auto", () => {
+  const manual = withModelPick({}, on(work), { threadInstanceId: claude });
+  expect(manual.accountPick).toBe("manual");
+  expect(withModelPick(manual, on(work, "haiku"), { threadInstanceId: claude }).accountPick).toBe(
+    "manual",
+  );
+  expect(
+    withModelPick(manual, on(claude), { threadInstanceId: claude, accountPick: "auto" })
+      .accountPick,
+  ).toBe("auto");
+  expect(withModelPick({}, on(claude, "haiku"), { threadInstanceId: claude })).not.toHaveProperty(
+    "accountPick",
+  );
+});
+
+it("forgets only the pick a send carried", () => {
+  const draft = { accountPick: "manual" as const };
+  expect(withoutSentAccountPick(draft, "manual")).toEqual({});
+  expect(withoutSentAccountPick(draft, "auto")).toBe(draft);
+  expect(withoutSentAccountPick(draft, undefined)).toBe(draft);
+});
+
+it("drops a draft account once the server moved the thread", () => {
+  const draft = { modelSelection: on(work), accountPick: "manual" as const };
+  expect(withoutStaleAccount(draft, null, claude)).toBe(draft);
+  expect(withoutStaleAccount(draft, claude, ProviderInstanceId.make("other"))).toEqual({});
+});

@@ -1,3 +1,5 @@
+import { supportsAccountRouter } from "@t3tools/client-runtime/account-router";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -158,7 +160,12 @@ import {
   useQueuedRunEditSaving,
 } from "../../state/threadRun.ts";
 import { pendingReviewCommentsAtom, takeReviewComments } from "../../state/reviewComments.ts";
-import { environmentThreadDetails, sendMessage } from "../../state/threads.ts";
+import {
+  environmentThreadDetails,
+  sendMessage,
+  dropStaleAccountPick,
+  environmentThreadShells,
+} from "../../state/threads.ts";
 import {
   ComposerEditor,
   type ComposerEditorHandle,
@@ -599,6 +606,27 @@ export function insertComposerCitation(ref: ScopedThreadRef, citation: Assistant
   return true;
 }
 
+/** A thread the server moved to another account takes the draft's account with it. */
+function useDropStaleAccountPick(ref: ScopedThreadRef) {
+  const threadKey = draftKeyOf(ref);
+  const instanceId = useAtomValue(
+    environmentThreadShells.threadShellAtom(ref),
+    (shell) => shell?.providerInstanceId ?? null,
+  );
+  const supported = useAtomValue(serverEnvironment.configValueAtom(ref.environmentId), (config) =>
+    supportsAccountRouter(config?.environment.capabilities),
+  );
+  const seen = useRef<{
+    readonly threadKey: string;
+    readonly instanceId: ProviderInstanceId | null;
+  }>(null);
+  useEffect(() => {
+    const previous = seen.current?.threadKey === threadKey ? seen.current.instanceId : null;
+    seen.current = { threadKey, instanceId };
+    if (supported) dropStaleAccountPick(ref, previous, instanceId);
+  }, [supported, threadKey, instanceId, ref]);
+}
+
 /** The thread's glass composer: a growing multi-line draft, dictation and send. */
 export const Composer = memo(function Composer(props: {
   readonly threadRef: ScopedThreadRef;
@@ -671,6 +699,7 @@ export const Composer = memo(function Composer(props: {
   const editor = useRef<ComposerEditorHandle | null>(null);
   const pillRow = useRef<ViewRef | null>(null);
   const composerKey = draftKeyOf(props.threadRef);
+  useDropStaleAccountPick(props.threadRef);
   const queuedEdit = useQueuedRunEdit(props.run ? props.threadRef : null);
   // A queued message is edited in a draft of its own, so the thread's unsent one comes back after.
   const draftKey =

@@ -85,6 +85,8 @@ import {
   environmentThreadDetails,
   environmentThreadShells,
   threadEnvironment,
+  forgetSentAccountPick,
+  sentAccountPick,
 } from "./threads.ts";
 
 type ThreadRef = { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
@@ -193,6 +195,7 @@ export async function resumeThreadRun(ref: ThreadRef, modelSelection: ModelSelec
     <W, A, E>(atom: Parameters<typeof runAtomCommand<W, A, E>>[1]) =>
     (request: W) =>
       runAtomCommand(appAtomRegistry, atom, request);
+  const accountPick = sentAccountPick(ref);
   const result = await resumeThread({
     thread: {
       environmentId: ref.environmentId,
@@ -205,6 +208,7 @@ export async function resumeThreadRun(ref: ThreadRef, modelSelection: ModelSelec
     runtimeMode: projection.thread.runtimeMode,
     interactionMode: projection.thread.interactionMode,
     modelSelection,
+    accountPick,
     messageId: MessageId.make(randomUUID()),
     createdAt: new Date().toISOString(),
     setRuntimeMode: command(threadEnvironment.setRuntimeMode),
@@ -212,7 +216,10 @@ export async function resumeThreadRun(ref: ThreadRef, modelSelection: ModelSelec
     startTurn: command(threadEnvironment.startTurn),
     resumeQueue: command(threadEnvironment.resumeThreadQueue),
   });
-  if (result._tag === "Success") armLiveActivityForThread(ref);
+  if (result._tag === "Success") {
+    forgetSentAccountPick(ref, accountPick);
+    armLiveActivityForThread(ref);
+  }
   return result;
 }
 

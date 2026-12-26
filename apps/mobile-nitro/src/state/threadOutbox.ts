@@ -1,3 +1,7 @@
+import {
+  accountPickForDispatch,
+  supportsAccountRouter,
+} from "@t3tools/client-runtime/account-router";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -47,6 +51,7 @@ import {
   releaseSavedModelPick,
   threadEnvironment,
   undeliveredThreadKeysAtom,
+  forgetSentAccountPick,
 } from "./threads.ts";
 import { gitEnvironment } from "./vcs.ts";
 import { clearWhenEnvironmentRemoved } from "../connection/environmentOwnedData.ts";
@@ -69,6 +74,8 @@ const QueuedNewChat = Schema.Struct({
   attachments: Schema.Array(SavedDraftAttachment),
   title: Schema.String,
   modelSelection: ModelSelection,
+  /** The account choice made with the first message. */
+  accountPick: Schema.optional(Schema.Literals(["manual", "auto"])),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   projectId: ProjectId,
@@ -317,6 +324,7 @@ function pruneDelivered() {
 
 function finish(chat: QueuedNewChat, attachments: DeliveredChat["attachments"] = chat.attachments) {
   releaseSavedModelPick(chat, chat.modelSelection);
+  forgetSentAccountPick(chat, chat.accountPick);
   const { environmentId, threadId, messageId, text, createdAt } = chat;
   appAtomRegistry.set(deliveredChatsAtom, [
     ...appAtomRegistry.get(deliveredChatsAtom),
@@ -341,6 +349,18 @@ function scheduleRetry(chat: QueuedNewChat) {
 function fail(chat: QueuedNewChat, message: string) {
   alert(mNow(msg("Could not start thread")), message);
   return settleChats((current) => current.messageId === chat.messageId, message);
+}
+
+/** The chat's account choice, sent only to a server that reads it. */
+function accountPickField(chat: QueuedNewChat) {
+  const accountPick = accountPickForDispatch({
+    supported: supportsAccountRouter(
+      appAtomRegistry.get(serverEnvironment.configValueAtom(chat.environmentId))?.environment
+        .capabilities,
+    ),
+    draftPick: chat.accountPick,
+  });
+  return accountPick === undefined ? {} : { accountPick };
 }
 
 /**
@@ -385,6 +405,7 @@ async function deliver(chat: QueuedNewChat) {
             ...(chat.context ? { context: chat.context } : {}),
           },
           modelSelection: chat.modelSelection,
+          ...accountPickField(chat),
           titleSeed: chat.title,
           runtimeMode: chat.runtimeMode,
           interactionMode: chat.interactionMode,

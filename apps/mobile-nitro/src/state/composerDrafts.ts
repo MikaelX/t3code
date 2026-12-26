@@ -57,6 +57,7 @@ const NewChat = Schema.Struct({
 // whose copies live in the same cache directory as this file.
 const NewChatPicks = Schema.Struct({
   modelSelection: Schema.optionalKey(ModelSelection),
+  accountPick: Schema.optionalKey(Schema.Literals(["manual", "auto"])),
   runtimeMode: Schema.optionalKey(RuntimeMode),
   attachments: Schema.Array(SavedDraftAttachment),
 });

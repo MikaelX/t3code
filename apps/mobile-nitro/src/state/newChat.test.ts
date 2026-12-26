@@ -97,7 +97,9 @@ vi.mock("./threads.ts", () => ({
         ? Atom.make({})
         : threadId === "picked"
           ? Atom.make({ modelSelection: lastUsed })
-          : Atom.make({ modelSelection: { instanceId: "codex", model: "gpt-5" } }),
+          : threadId === "auto-account"
+            ? Atom.make({ modelSelection: lastUsed, accountPick: "auto" })
+            : Atom.make({ modelSelection: { instanceId: "codex", model: "gpt-5" } }),
   environmentProjects: {
     projectAtom: () =>
       Atom.make({ id: "project", title: "Project", workspaceRoot: "/repo", scripts: [] }),
@@ -302,4 +304,9 @@ it("starts a new chat on the model and options the last one was sent with", asyn
   await send({ threadId: "unpicked" });
   expect(enqueueNewChat.mock.calls[0]?.[0].modelSelection).toEqual(lastUsed);
   expect(enqueueNewChat.mock.calls[1]?.[0].modelSelection).toEqual(lastUsed);
+});
+
+it("saves the account choice with the chat for the outbox to send", async () => {
+  await send({ threadId: "auto-account" });
+  expect(enqueueNewChat.mock.calls.at(-1)?.[0].accountPick).toBe("auto");
 });

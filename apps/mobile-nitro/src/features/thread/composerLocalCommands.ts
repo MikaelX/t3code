@@ -53,6 +53,8 @@ import {
   environmentThreadDetails,
   environmentThreadShells,
   threadEnvironment,
+  forgetSentAccountPick,
+  sentAccountPick,
 } from "../../state/threads.ts";
 
 const NO_SHELL = Atom.make(null);
@@ -323,6 +325,7 @@ export async function startSideChat(
       };
     }
   }
+  const accountPick = sentAccountPick(input.source);
   const turnId = CommandId.make(randomUUID());
   const messageId = MessageId.make(randomUUID());
 
@@ -343,6 +346,7 @@ export async function startSideChat(
           ...(input.context === undefined ? {} : { context: input.context }),
         },
         ...(input.modelSelection === null ? {} : { modelSelection: input.modelSelection }),
+        ...(accountPick ? { accountPick } : {}),
         titleSeed: deriveThreadTitleSeed(
           {
             text: stripAttachmentOnlyBootstrapPrompt(input.prompt),
@@ -369,6 +373,7 @@ export async function startSideChat(
     };
   }
   unconfirmedForks.clear(input.source, turnId, turnKey);
+  forgetSentAccountPick(input.source, accountPick);
   armLiveActivityForThread(targetRef);
   return { _tag: "Started", ref: targetRef };
 }

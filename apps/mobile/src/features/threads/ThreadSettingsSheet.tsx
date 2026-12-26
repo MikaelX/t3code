@@ -1,3 +1,4 @@
+import { resolveAccountAuto } from "@t3tools/client-runtime/account-router-rows";
 import {
   getPromptControlledTraits,
   getTraitSelectChange,
@@ -61,7 +62,6 @@ import { cn } from "../../lib/cn";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import {
   buildModelOptions,
-  resolveAccountAuto,
   groupByProvider,
   serverConfigForCwd,
   type ModelOption,

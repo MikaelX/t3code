@@ -1,4 +1,5 @@
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
+import { accountRouteLine } from "@t3tools/client-runtime/account-router-rows";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -14,6 +15,7 @@ import {
 } from "@t3tools/client-runtime/state/provider-instance-display";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
+  OrchestrationV2AccountRoutePick,
   OrchestrationV2ModelSwitch,
   OrchestrationV2ProjectedTurnItem,
 } from "@t3tools/contracts/orchestrationV2";
@@ -219,6 +221,7 @@ export function ThreadHandoffRow(props: {
       endpoints={endpoints}
       label={m(msg("Context handoff"))}
       failed={item.status === "failed"}
+      accountRoutePick={item.accountRoutePick}
     />
   );
 }
@@ -239,8 +242,10 @@ export function ThreadHandoffDivider(props: {
   readonly endpoints: HandoffEndpoints;
   readonly label: string;
   readonly failed?: boolean;
+  readonly accountRoutePick?: OrchestrationV2AccountRoutePick | undefined;
 }) {
   const theme = useTheme();
+  const m = useMessages();
   const config = useAtomValue(serverEnvironment.configValueAtom(props.environmentId));
   const { endpoints } = props;
   const providers: ReadonlyArray<HandoffProvider> = (config?.providers ?? []).map((provider) => {
@@ -294,6 +299,11 @@ export function ThreadHandoffDivider(props: {
         ) : null}
         <HandoffEndpoint {...endpoints.to} providers={providers} />
       </View>
+      {props.accountRoutePick === undefined ? null : (
+        <Text fontSize={12} color={theme.muted} textAlign="center">
+          {accountRouteLine(config?.settings, props.accountRoutePick, m)}
+        </Text>
+      )}
     </ThreadContextDivider>
   );
 }

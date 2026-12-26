@@ -1,5 +1,3 @@
-import { accountAutoOption, supportsAccountRouter } from "@t3tools/client-runtime/account-router";
-import type { OrchestrationV2AccountPick } from "@t3tools/contracts/orchestrationV2";
 import {
   normalizeProviderAccentColor,
   resolveProviderInstanceDisplayName,
@@ -611,37 +609,4 @@ export function groupByProvider(options: ReadonlyArray<ModelOption>): ReadonlyAr
     ...(group.updateRequired ? { updateRequired: group.updateRequired } : {}),
     ...(group.subProviders ? { subProviders: group.subProviders } : {}),
   }));
-}
-
-/** The picker's "Auto" entry, with the model it selects; null where none is offered. */
-export function resolveAccountAuto(
-  config: T3ServerConfig | null | undefined,
-  options: ReadonlyArray<ModelOption>,
-  input: {
-    readonly projectId: ProjectId | null;
-    readonly selection: ModelSelection | null;
-    /** `thread.linkOrigin` is set. */
-    readonly linked: boolean;
-    /** `thread.accountRoute?.pinned`. */
-    readonly pinned: boolean;
-    readonly draftPick: OrchestrationV2AccountPick | undefined;
-  },
-): { readonly selected: boolean; readonly option: ModelOption } | null {
-  if (!config?.settings || !supportsAccountRouter(config.environment.capabilities)) return null;
-  const auto = accountAutoOption({
-    settings: config.settings,
-    projectId: input.projectId,
-    instanceId: input.selection?.instanceId ?? null,
-    linked: input.linked,
-    pinned: input.pinned,
-    draftPick: input.draftPick,
-  });
-  if (!auto) return null;
-  const onTarget = options.filter(
-    (option) => option.selection.instanceId === auto.targetInstanceId,
-  );
-  const option =
-    onTarget.find((candidate) => candidate.selection.model === input.selection?.model) ??
-    onTarget[0];
-  return option ? { selected: auto.selected, option } : null;
 }

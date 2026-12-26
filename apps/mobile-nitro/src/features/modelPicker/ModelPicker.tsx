@@ -1,3 +1,4 @@
+import { resolveAccountAuto } from "@t3tools/client-runtime/account-router-rows";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   withRememberedModelOptions,
@@ -66,6 +67,7 @@ import { serverEnvironment } from "../../state/server.ts";
 import {
   type ComposerSettings,
   composerSettingsAtom,
+  environmentThreadDetails,
   environmentProjects,
   environmentThreadShells,
   selectThreadModel,
@@ -149,6 +151,10 @@ export function useThreadPicks(ref: ThreadRef | null) {
     (draftProjectId ? defaultNewThreadModel(config, project, lastModel) : null);
   const options = buildModelOptions(config, selection, projectId);
   const current = findModelOption(config, options, selection);
+  const pinned = useAtomValue(
+    ref ? environmentThreadDetails.threadAtom(ref) : NO_DETAIL,
+    (thread) => thread?.projection.thread.accountRoute?.pinned === true,
+  );
   return {
     config,
     projectId,
@@ -157,6 +163,14 @@ export function useThreadPicks(ref: ThreadRef | null) {
     /** The model saved on the thread, whatever the composer has picked since. */
     stored: shell?.modelSelection ?? null,
     current,
+    /** The account router's "Auto" entry; null where none is offered. */
+    accountAuto: resolveAccountAuto(config, options, {
+      projectId,
+      selection,
+      linked: shell?.linkOrigin != null,
+      pinned,
+      draftPick: settings.accountPick,
+    }),
     runtimeMode:
       settings.runtimeMode ??
       shell?.runtimeMode ??
@@ -167,6 +181,7 @@ const lastModelSelectionOf = (preferences: Preferences) => preferences.lastModel
 const NO_SHELL = Atom.make(null);
 const NO_PROJECT = Atom.make(null);
 const NO_SETTINGS = Atom.make<ComposerSettings>({});
+const NO_DETAIL = Atom.make(null).pipe(Atom.withLabel("nitro:model-picker:detail:none"));
 
 /** What the composer chip shows: the model's short name and its reasoning effort. */
 export function useModelSummary(ref: ThreadRef) {
@@ -211,6 +226,9 @@ type MainRowMap = {
   empty: {
     readonly message: string;
   };
+  auto: {
+    readonly selected: boolean;
+  };
   options: {
     readonly signature: string;
   };
@@ -219,6 +237,7 @@ type MainRowMap = {
 type PickerActions = {
   readonly selectRail: (id: Rail) => void;
   readonly selectModel: (key: string) => void;
+  readonly selectAuto: () => void;
   readonly toggleLegacy: (providerKey: string) => void;
   readonly toggleFavorite: (option: ModelOption) => void;
   readonly setOption: (id: string, value: string | boolean) => void;
@@ -308,6 +327,43 @@ function SectionHeaderView(props: MainRowMap["header"]) {
       >
         {props.title}
       </Text>
+    </View>
+  );
+}
+
+/** The account router picks the account; the model stays the one shown. */
+function AutoRowView(props: MainRowMap["auto"]) {
+  const theme = useTheme();
+  const m = useMessages();
+  const actions = useContext(ActionsContext);
+  return (
+    <View layout={{ paddingLeft: 8, paddingRight: 8, paddingBottom: 2 }}>
+      <Pressable
+        onPress={() => actions?.current.selectAuto()}
+        layout={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 8,
+          paddingLeft: 12,
+          paddingRight: 12,
+          minHeight: 48,
+        }}
+        style={{
+          background: props.selected ? theme.groupedCard : theme.screenClear,
+          cornerRadius: 12,
+          cornerCurve: "continuous",
+        }}
+      >
+        <View layout={{ flex: 1, paddingTop: 6, paddingBottom: 6, gap: 2 }}>
+          <Text fontSize={16} fontWeight="medium" color={theme.foreground}>
+            {m(msg("Auto"))}
+          </Text>
+          <Text fontSize={13} color={theme.muted}>
+            {m(msg("The account router picks the account"))}
+          </Text>
+        </View>
+        {props.selected ? <Icon name="checkmark" size={17} color={theme.icon} /> : null}
+      </Pressable>
     </View>
   );
 }
@@ -654,6 +710,7 @@ const mainRenderers: ListRenderers<MainRowMap> = {
   model: ({ item }) => <ModelRowView {...item.data} />,
   legacyToggle: ({ item }) => <LegacyToggleView {...item.data} />,
   empty: ({ item }) => <EmptyView message={item.data.message} />,
+  auto: ({ item }) => <AutoRowView {...item.data} />,
   options: () => <ListOptionsView />,
 };
 
@@ -755,7 +812,9 @@ function ModelPickerContent() {
         choice.mode === runtimeMode),
   );
 
+  const accountAuto = draftTarget ? null : threadPicks.accountAuto;
   const actionsRef = useRef<PickerActions>({
+    selectAuto: () => {},
     selectRail: () => {},
     selectModel: () => {},
     toggleLegacy: () => {},
@@ -764,14 +823,17 @@ function ModelPickerContent() {
     setRuntimeMode: () => {},
   });
   useLayoutEffect(() => {
-    const applySelection = (next: ModelSelection) => {
+    const applySelection = (next: ModelSelection, accountPick?: "auto") => {
       if (target === null) return;
       if (isDraftTarget(target)) {
         appAtomRegistry.set(targetAtom, { ...target, selection: next });
         target.onSelectModel(next);
       } else {
         rememberModelPick(target.threadId, next);
-        selectThreadModel(target, next);
+        selectThreadModel(target, next, {
+          shownInstanceId: selection?.instanceId,
+          ...(accountPick ? { accountPick } : {}),
+        });
       }
     };
     const restoreOptions = ({ selection: pick, driver, capabilities }: ModelOption) => {
@@ -791,6 +853,16 @@ function ModelPickerContent() {
         if (key !== current?.key) {
           applySelection(isDraftTarget(target) ? option.selection : restoreOptions(option));
         }
+        uikit().dismissSheet();
+      },
+      selectAuto: () => {
+        const auto = threadPicks.accountAuto;
+        if (!auto || target === null || isDraftTarget(target)) return;
+        const { option } = auto;
+        applySelection(
+          option.key === current?.key && selection ? selection : restoreOptions(option),
+          "auto",
+        );
         uikit().dismissSheet();
       },
       toggleLegacy: (providerKey) => {
@@ -870,6 +942,7 @@ function ModelPickerContent() {
             left.data.providerKey === right.data.providerKey &&
             left.data.expanded === right.data.expanded,
           empty: (left, right) => left.data.message === right.data.message,
+          auto: (left, right) => left.data.selected === right.data.selected,
           options: (left, right) => left.data.signature === right.data.signature,
         },
       }),
@@ -940,7 +1013,11 @@ function ModelPickerContent() {
       }
     | { readonly type: "empty"; readonly key: string; readonly data: MainRowMap["empty"] }
     | { readonly type: "options"; readonly key: string; readonly data: MainRowMap["options"] }
+    | { readonly type: "auto"; readonly key: string; readonly data: MainRowMap["auto"] }
   > = [];
+  if (!searching && accountAuto) {
+    mainItems.push({ type: "auto", key: "auto", data: { selected: accountAuto.selected } });
+  }
 
   if (!searching) {
     if (rail === "favorites") {

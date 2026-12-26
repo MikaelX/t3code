@@ -75,6 +75,7 @@ import { EllipsisMenu, type EllipsisMenuItem } from "./EllipsisMenu.tsx";
 import { EnvironmentMatrix, MatrixListRow } from "./EnvironmentMatrix.tsx";
 import { SettingsFilterBar, useSettingsScopeFilter } from "./EnvironmentPicker.tsx";
 import { ProblemRow } from "./ProblemRow.tsx";
+import { ProviderOrderSection } from "./ProviderOrderSection.tsx";
 import type { ProviderSignInKeyRow } from "./ProviderFields.tsx";
 import { ProvidersAdvancedSection } from "./ProvidersAdvancedSection.tsx";
 import { useProviderAccounts } from "./providers.ts";
@@ -176,6 +177,15 @@ export function ProvidersScreen() {
         {online.length === 0 || projectSelected ? null : (
           <TextGeneratorsSection key="generators" environments={environments} online={online} />
         )}
+        {projectSelected
+          ? null
+          : online.map((environment) => (
+              <ProviderOrderSection
+                key={`order:${environment.environmentId}`}
+                environmentId={environment.environmentId}
+                label={environment.label}
+              />
+            ))}
         {projectSelected ? null : <ProvidersAdvancedSection key="advanced" online={online} />}
       </SettingsPage>
     </>
