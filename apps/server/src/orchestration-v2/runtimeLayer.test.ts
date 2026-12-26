@@ -1,3 +1,4 @@
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -290,6 +291,17 @@ const claudeProviderInstance = {
   },
 } satisfies ProviderInstance;
 
+const claudeSecondInstanceId = ProviderInstanceId.make("claude_second");
+const claudeSecondProviderInstance = {
+  ...claudeProviderInstance,
+  instanceId: claudeSecondInstanceId,
+  continuationIdentity: { driverKind: claudeDriver, continuationKey: "claude:second" },
+  orchestrationAdapter: {
+    ...claudeProviderInstance.orchestrationAdapter,
+    instanceId: claudeSecondInstanceId,
+  },
+} satisfies ProviderInstance;
+
 const antigravityInstanceId = ProviderInstanceId.make("antigravity_test");
 const antigravityDriver = ProviderDriverKind.make("antigravity");
 const antigravityProviderInstance = {
@@ -319,6 +331,7 @@ const layerTestProviderInstanceRegistry = Layer.merge(
           providerInstance,
           alternateProviderInstance,
           claudeProviderInstance,
+          claudeSecondProviderInstance,
           antigravityProviderInstance,
         ].find((instance) => instanceId === instance.instanceId),
       ),
@@ -326,6 +339,7 @@ const layerTestProviderInstanceRegistry = Layer.merge(
       providerInstance,
       alternateProviderInstance,
       claudeProviderInstance,
+      claudeSecondProviderInstance,
       antigravityProviderInstance,
     ]),
     listUnavailable: Effect.succeed([]),
@@ -4603,6 +4617,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                           message: "Provider failed.",
                           code: "provider_failed",
                           retryable: null,
+                          resetAt: DateTime.formatIso(DateTime.add(now, { minutes: 1 })),
                         },
                       },
                     },
@@ -7159,3 +7174,241 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
     );
   },
 );
+
+// claude_second resets first, so the router ranks it above claude_test.
+const routerSnapshot = (instanceId: ProviderInstanceId, resetsAt: string): ServerProvider => ({
+  instanceId,
+  driver: claudeDriver,
+  enabled: true,
+  installed: true,
+  version: "1",
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: "1970-01-01T00:00:00.000Z",
+  models: [{ slug: "claude-fable-5-2", name: "Fable", isCustom: false, capabilities: null }],
+  slashCommands: [],
+  skills: [],
+  usageLimits: {
+    checkedAt: "1970-01-01T00:00:00.000Z",
+    windows: [{ id: "seven_day", kind: "weekly", label: "Weekly", usedPercent: 10, resetsAt }],
+  },
+});
+const layerRouterProviders = Layer.effect(
+  ProviderRegistry.ProviderRegistry,
+  Effect.map(ProviderRegistry.ProviderRegistry, (registry) => ({
+    ...registry,
+    getProviders: Effect.succeed([
+      routerSnapshot(claudeInstanceId, "1970-01-05T00:00:00.000Z"),
+      routerSnapshot(claudeSecondInstanceId, "1970-01-03T00:00:00.000Z"),
+    ]),
+  })),
+).pipe(Layer.provide(ProviderRegistry.layerEmpty));
+const layerRouterTest = Layer.mergeAll(RuntimeLayer.layer, RuntimeLayer.layerEventSink).pipe(
+  Layer.provide(layerRouterProviders),
+  Layer.provide(layerGitWorkflowTest),
+  Layer.provideMerge(layerProjectServiceTest),
+  Layer.provide(McpSessionRegistryTestkit.layer),
+  Layer.provide(McpProviderSessions.layer),
+  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provide(layerCheckpointStoreTest),
+  Layer.provide(layerServerConfig),
+  Layer.provideMerge(ServerSettings.layerTest()),
+  Layer.provide(layerTestProviderInstanceRegistry),
+  Layer.provide(layerPlatformTest),
+);
+
+it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
+  const claudeSelection = (instanceId: ProviderInstanceId) => ({
+    instanceId,
+    model: "claude-fable-5-2",
+  });
+  // The tests share a database: each starts after the blocks of the ones before ended.
+  let slot = 0;
+  const setup = (key: string, create: { readonly accountNamed?: true } = {}) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime((slot += 1) * 120_000);
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const events = yield* EventSink.EventSinkV2;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* settings.updateSettings({
+        providerInstances: {
+          [claudeInstanceId]: { driver: claudeDriver, useInAccountRouter: true },
+          [claudeSecondInstanceId]: { driver: claudeDriver, useInAccountRouter: true },
+        },
+      });
+      const threadId = ThreadId.make(`router:${key}`);
+      const projects = yield* ProjectService.ProjectService;
+      const projectId = ProjectId.make(`router-project:${key}`);
+      yield* projects.create({
+        commandId: CommandId.make(`router:project:${key}`),
+        projectId,
+        title: "Router",
+        workspaceRoot: `/work/router/${key}`,
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`router:create:${key}`),
+        threadId,
+        projectId,
+        title: "Routed",
+        modelSelection: claudeSelection(claudeInstanceId),
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+        ...create,
+      });
+      let sent = 0;
+      const send = (
+        extra: {
+          readonly instanceId?: ProviderInstanceId;
+          readonly accountPick?: "manual" | "auto";
+          readonly createdBy?: "user" | "agent";
+        } = {},
+      ) =>
+        Effect.gen(function* () {
+          sent += 1;
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`router:send:${key}:${sent}`),
+            messageId: MessageId.make(`router:message:${key}:${sent}`),
+            threadId,
+            text: "Work on this.",
+            attachments: [],
+            ...(extra.instanceId === undefined
+              ? {}
+              : { modelSelection: claudeSelection(extra.instanceId) }),
+            ...(extra.accountPick === undefined ? {} : { accountPick: extra.accountPick }),
+            dispatchMode: { type: "defer_start" },
+            createdBy: extra.createdBy ?? "user",
+            creationSource: "web",
+          });
+          return yield* orchestrator.getThreadProjection(threadId);
+        });
+      /** Ends the latest run so the thread is idle; optionally on a usage limit. */
+      const finish = (usageLimit = false) =>
+        Effect.gen(function* () {
+          const run = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+          const now = yield* DateTime.now;
+          yield* events.write({
+            commandId: CommandId.make(`router:finish:${key}:${sent}`),
+            events: [
+              {
+                id: EventId.make(`router:run:${key}:${sent}`),
+                type: "run.updated",
+                threadId,
+                occurredAt: now,
+                payload: { ...run, status: usageLimit ? "failed" : "completed", completedAt: now },
+              },
+              ...(usageLimit
+                ? [
+                    {
+                      id: EventId.make(`router:error:${key}:${sent}`),
+                      type: "turn-item.updated" as const,
+                      threadId,
+                      occurredAt: now,
+                      payload: {
+                        id: TurnItemId.make(`router:error:${key}:${sent}`),
+                        type: "error" as const,
+                        threadId,
+                        runId: run.id,
+                        nodeId: run.rootNodeId,
+                        providerThreadId: null,
+                        providerTurnId: null,
+                        nativeItemRef: null,
+                        parentItemId: null,
+                        ordinal: run.ordinal * 100 + 2,
+                        status: "failed" as const,
+                        title: "Usage limit reached",
+                        startedAt: now,
+                        completedAt: now,
+                        updatedAt: now,
+                        failure: {
+                          class: "usage_limit" as const,
+                          message: "Plan limit reached.",
+                          code: "usageLimitExceeded",
+                          retryable: null,
+                          resetAt: DateTime.formatIso(DateTime.add(now, { minutes: 1 })),
+                        },
+                      },
+                    },
+                  ]
+                : []),
+            ],
+          });
+        });
+      return { threadId, send, finish, orchestrator };
+    });
+  const picks = (projection: { readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem> }) =>
+    projection.turnItems.flatMap((item) =>
+      (item.type === "handoff" || item.type === "system_notice") && item.accountRoutePick
+        ? [{ type: item.type, ...item.accountRoutePick }]
+        : [],
+    );
+
+  it.effect("0001 AC-3 a new thread takes the top account and an idle one keeps it", () =>
+    Effect.gen(function* () {
+      const thread = yield* setup("new");
+      const first = yield* thread.send();
+      assert.equal(first.thread.providerInstanceId, claudeSecondInstanceId);
+      assert.equal(first.runs[0]?.providerInstanceId, claudeSecondInstanceId);
+      assert.deepEqual(picks(first), [
+        {
+          type: "system_notice",
+          instanceId: claudeSecondInstanceId,
+          reason: "soonest_weekly_reset",
+        },
+      ]);
+      // Active run: never moved mid-turn.
+      const queued = yield* thread.send({ instanceId: claudeInstanceId });
+      assert.equal(queued.thread.providerInstanceId, claudeSecondInstanceId);
+      assert.equal(picks(queued).length, 1);
+    }),
+  );
+
+  it.effect("0001 AC-3 an idle thread moves off a limited account with a reason", () =>
+    Effect.gen(function* () {
+      const thread = yield* setup("limited");
+      yield* thread.send();
+      yield* thread.finish(true);
+      const moved = yield* thread.send();
+      assert.equal(moved.runs.at(-1)?.providerInstanceId, claudeInstanceId);
+      assert.deepEqual(picks(moved).at(-1), {
+        type: "handoff",
+        instanceId: claudeInstanceId,
+        reason: "usage_limit_failure",
+      });
+    }),
+  );
+
+  it.effect("0001 AC-6 picks pin and unpin, and a stale draft does not move the thread", () =>
+    Effect.gen(function* () {
+      const thread = yield* setup("pins");
+      const manual = yield* thread.send({ instanceId: claudeInstanceId, accountPick: "manual" });
+      assert.equal(manual.thread.providerInstanceId, claudeInstanceId);
+      assert.isTrue(manual.thread.accountRoute?.pinned);
+      yield* thread.finish();
+      const stale = yield* thread.send({ instanceId: claudeSecondInstanceId });
+      assert.equal(stale.runs.at(-1)?.providerInstanceId, claudeInstanceId);
+      yield* thread.finish();
+      const ignored = yield* thread.send({ accountPick: "auto", createdBy: "agent" });
+      assert.isTrue(ignored.thread.accountRoute?.pinned);
+      yield* thread.finish(true);
+      const auto = yield* thread.send({ accountPick: "auto" });
+      assert.isFalse(auto.thread.accountRoute?.pinned);
+      assert.equal(auto.runs.at(-1)?.providerInstanceId, claudeSecondInstanceId);
+    }),
+  );
+
+  it.effect("0001 AC-6 a named account pins the thread and is applied", () =>
+    Effect.gen(function* () {
+      const thread = yield* setup("named", { accountNamed: true });
+      const first = yield* thread.send();
+      assert.isTrue(first.thread.accountRoute?.pinned);
+      assert.equal(first.runs[0]?.providerInstanceId, claudeInstanceId);
+      assert.deepEqual(picks(first), []);
+    }),
+  );
+});

@@ -3700,6 +3700,66 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
 ]);
 export type OrchestrationV2DomainEventJson = typeof OrchestrationV2DomainEventJson.Type;
 
+const OrchestrationV2ThreadCreateCommand = Schema.Struct({
+  type: Schema.Literal("thread.create"),
+  ...OrchestrationV2CreationFields,
+  commandId: CommandId,
+  threadId: ThreadId,
+  projectId: ProjectId,
+  title: TrimmedNonEmptyString,
+  titleRenamed: Schema.optional(Schema.Boolean),
+  modelSelection: ModelSelection,
+  runtimeMode: RuntimeMode,
+  interactionMode: ProviderInteractionMode,
+  branch: Schema.NullOr(GitRefName),
+  worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+  toolOverrides: Schema.optional(ThreadToolOverrides),
+  reviewPullRequest: Schema.optional(
+    Schema.Struct({
+      ...ThreadPullRequestKey.fields,
+      url: TrimmedNonEmptyString,
+    }),
+  ),
+  /** The group the new thread starts in. Ignored while Thread groups is off. */
+  group: Schema.optional(ThreadGroup),
+  /** Only the server sets this; a client's thread.create never carries one. */
+  linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
+  /** Only the server sets this, with `linkOrigin`, for a linked environment's delegated task. */
+  delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+  /** Only the server sets this, for a thread another thread's agent launched. */
+  launchedFrom: Schema.optional(OrchestrationV2ThreadReference),
+  /** Only the server sets this, for a thread that is a workflow run's agent step. */
+  workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
+  importedNativeThread: Schema.optional(
+    Schema.Struct({
+      ref: Schema.Struct({
+        driver: ProviderDriverKind,
+        nativeId: TrimmedNonEmptyString,
+        strength: Schema.Literal("strong"),
+      }),
+      metadata: Schema.optional(OrchestrationV2ProviderThreadNativeMetadata),
+    }),
+  ),
+  /**
+   * Only the server sets this. The thread and its first run commit together, so no client sees
+   * the thread idle before its run exists. The run waits for `workspaceStrategy` when given one.
+   */
+  initialMessage: Schema.optional(
+    Schema.Struct({
+      messageId: MessageId,
+      text: Schema.String,
+      attachments: Schema.Array(ChatAttachment),
+      context: Schema.optional(OrchestrationMessageContext),
+      titleSeed: Schema.optional(TrimmedNonEmptyString),
+      scheduledTaskId: Schema.optional(ScheduledTaskId),
+      senderThreadId: Schema.optional(ThreadId),
+      linkedSender: Schema.optional(OrchestrationV2LinkedSender),
+      outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
+      workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
+    }),
+  ),
+});
+
 const OrchestrationV2MessageDispatchCommand = Schema.Struct({
   type: Schema.Literal("message.dispatch"),
   notification: Schema.optional(OrchestrationV2Notification),
@@ -3783,65 +3843,7 @@ export const OrchestrationV2Command = Schema.Union([
      */
     stopDelegatedTasks: Schema.optional(Schema.Boolean),
   }),
-  Schema.Struct({
-    type: Schema.Literal("thread.create"),
-    ...OrchestrationV2CreationFields,
-    commandId: CommandId,
-    threadId: ThreadId,
-    projectId: ProjectId,
-    title: TrimmedNonEmptyString,
-    titleRenamed: Schema.optional(Schema.Boolean),
-    modelSelection: ModelSelection,
-    runtimeMode: RuntimeMode,
-    interactionMode: ProviderInteractionMode,
-    branch: Schema.NullOr(GitRefName),
-    worktreePath: Schema.NullOr(TrimmedNonEmptyString),
-    toolOverrides: Schema.optional(ThreadToolOverrides),
-    reviewPullRequest: Schema.optional(
-      Schema.Struct({
-        ...ThreadPullRequestKey.fields,
-        url: TrimmedNonEmptyString,
-      }),
-    ),
-    /** The group the new thread starts in. Ignored while Thread groups is off. */
-    group: Schema.optional(ThreadGroup),
-    /** Only the server sets this; a client's thread.create never carries one. */
-    linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
-    /** Only the server sets this, with `linkOrigin`, for a linked environment's delegated task. */
-    delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
-    /** Only the server sets this, for a thread another thread's agent launched. */
-    launchedFrom: Schema.optional(OrchestrationV2ThreadReference),
-    /** Only the server sets this, for a thread that is a workflow run's agent step. */
-    workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
-    importedNativeThread: Schema.optional(
-      Schema.Struct({
-        ref: Schema.Struct({
-          driver: ProviderDriverKind,
-          nativeId: TrimmedNonEmptyString,
-          strength: Schema.Literal("strong"),
-        }),
-        metadata: Schema.optional(OrchestrationV2ProviderThreadNativeMetadata),
-      }),
-    ),
-    /**
-     * Only the server sets this. The thread and its first run commit together, so no client sees
-     * the thread idle before its run exists. The run waits for `workspaceStrategy` when given one.
-     */
-    initialMessage: Schema.optional(
-      Schema.Struct({
-        messageId: MessageId,
-        text: Schema.String,
-        attachments: Schema.Array(ChatAttachment),
-        context: Schema.optional(OrchestrationMessageContext),
-        titleSeed: Schema.optional(TrimmedNonEmptyString),
-        scheduledTaskId: Schema.optional(ScheduledTaskId),
-        senderThreadId: Schema.optional(ThreadId),
-        linkedSender: Schema.optional(OrchestrationV2LinkedSender),
-        outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
-        workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
-      }),
-    ),
-  }),
+  OrchestrationV2ThreadCreateCommand,
   Schema.Struct({
     type: Schema.Literal("thread.archive"),
     commandId: CommandId,
@@ -4302,6 +4304,12 @@ const OrchestrationV2InternalCommand = Schema.Union([
   OrchestrationV2DelegatedTaskRequestCommand.mapFields((fields) => ({
     ...fields,
     ...AccountNamed,
+  })),
+  // For the launch: the new thread is pinned, and its first message carries both.
+  OrchestrationV2ThreadCreateCommand.mapFields((fields) => ({
+    ...fields,
+    ...AccountNamed,
+    accountPick: Schema.optional(OrchestrationV2AccountPick),
   })),
   // The server issues this after checking the value against the run's declared schema.
   Schema.Struct({

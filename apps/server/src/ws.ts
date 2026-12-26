@@ -3924,6 +3924,9 @@ const layerWsRpc = (
                             }),
                         createdBy: "user",
                         creationSource: input.creationSource ?? "web",
+                        ...(input.accountPick === undefined
+                          ? {}
+                          : { accountPick: input.accountPick }),
                       });
                     }).pipe(Effect.provide(intakeContext)),
                   )

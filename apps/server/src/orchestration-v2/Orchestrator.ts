@@ -1,3 +1,6 @@
+import { decideDispatchAccount, isUserClientCommand, pinnedAfter } from "./accountRouteDispatch.ts";
+import { accountRouterPool, deriveAccountBlocks } from "./accountRouter.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
 
 import {
@@ -31,6 +34,8 @@ import {
   type OrchestrationV2InternalCommand,
   type OrchestrationV2LimitRecoveryUpdate,
   type OrchestrationV2Notification,
+  type OrchestrationV2AccountPick,
+  type OrchestrationV2AccountRoutePick,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2AppThread,
   type OrchestrationV2ContextHandoff,
@@ -1067,8 +1072,8 @@ function metadataUpdateContinuation(
 // A later command for the first message would leave the new thread committed with no run,
 // and every client would show it idle until that command landed.
 function threadCreateInitialMessage(
-  command: Extract<OrchestrationV2Command, { readonly type: "thread.create" }>,
-): Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }> | undefined {
+  command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.create" }>,
+): Extract<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }> | undefined {
   if (command.initialMessage === undefined) return undefined;
   const { workspaceStrategy, ...message } = command.initialMessage;
   return {
@@ -1077,6 +1082,8 @@ function threadCreateInitialMessage(
     commandId: command.commandId,
     threadId: command.threadId,
     modelSelection: command.modelSelection,
+    ...("accountPick" in command ? { accountPick: command.accountPick } : {}),
+    ...("accountNamed" in command ? { accountNamed: command.accountNamed } : {}),
     dispatchMode:
       workspaceStrategy === undefined
         ? { type: "start_immediately" }
@@ -2156,6 +2163,144 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           organization: managedPolicy.organization,
           maxRuntimeMode: managedPolicy.limits.maxRuntimeMode,
         };
+
+  // Optional: without provider snapshots the account router stays off.
+  const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+
+  /** The item that names the router's choice when no handoff item records it. */
+  const accountNotice = (
+    accountRoutePick: OrchestrationV2AccountRoutePick,
+    run: {
+      readonly threadId: ThreadId;
+      readonly runId: RunId;
+      readonly nodeId: NodeId;
+      readonly ordinal: number;
+      readonly now: DateTime.Utc;
+    },
+  ): OrchestrationV2TurnItem => ({
+    id: idAllocator.derive.runSignalTurnItem({ runId: run.runId, signal: "account-route" }),
+    threadId: run.threadId,
+    runId: run.runId,
+    nodeId: run.nodeId,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: run.ordinal * 100 - 1,
+    type: "system_notice",
+    status: "completed",
+    title: "Account chosen",
+    message: "The account router chose the account for this run.",
+    accountRoutePick,
+    startedAt: run.now,
+    completedAt: run.now,
+    updatedAt: run.now,
+  });
+
+  /** What the account router makes of a message: the account, the pin and the recorded reason. */
+  const routeDispatch = Effect.fn("Orchestrator.routeDispatch")(function* (
+    projection: OrchestrationV2ThreadProjection,
+    command: Extract<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }>,
+  ) {
+    const thread = projection.thread;
+    const route = thread.accountRoute;
+    const unchanged = {
+      command,
+      accountRoute: undefined as OrchestrationV2AppThread["accountRoute"],
+      pick: null as OrchestrationV2AccountRoutePick | null,
+    };
+    if (command.idleCompaction !== undefined) return unchanged;
+    const userPick = isUserClientCommand(command) ? command.accountPick : undefined;
+    const named = "accountNamed" in command && command.accountNamed === true;
+    const pinned = pinnedAfter({ pinned: route?.pinned ?? false, pick: userPick, named });
+    // Only a failover keeps the chain of accounts it left.
+    const accountRoute =
+      pinned === (route?.pinned ?? false) && !route?.failoverTried?.length
+        ? undefined
+        : {
+            pinned,
+            ...(route?.failoverRunId === undefined ? {} : { failoverRunId: route.failoverRunId }),
+          };
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+    const pool = accountRouterPool({
+      settings,
+      projectId: thread.projectId,
+      threadInstanceId: thread.providerInstanceId,
+      linked: thread.linkOrigin !== undefined,
+    });
+    if (pool.length === 0 || Option.isNone(providerRegistry)) {
+      return { ...unchanged, accountRoute };
+    }
+    const selection = command.modelSelection ?? thread.modelSelection;
+    const adapter = yield* providerAdapters.get(selection.instanceId).pipe(Effect.option);
+    const now = yield* DateTime.now;
+    const providers = yield* providerRegistry.value.getProviders;
+    const failures = yield* projectionStore
+      .getAccountUsageFailures({ now, instanceIds: pool })
+      .pipe(mapDispatchError(command));
+    const decided = decideDispatchAccount({
+      pool,
+      threadInstanceId: thread.providerInstanceId,
+      requestedInstanceId: selection.instanceId,
+      requestedIsClaude: Option.isSome(adapter) && adapter.value.driver === "claudeAgent",
+      route: accountRoute ?? route,
+      pick: userPick,
+      named,
+      hasRuns: projection.runs.length > 0,
+      busy: projection.runs.some((run) => isActiveRun(run) || run.status === "queued"),
+      model: selection.model,
+      providers,
+      order: settings.providerOrder,
+      blocks: deriveAccountBlocks({ failures, providers, now: DateTime.toEpochMillis(now) }),
+      now: DateTime.toEpochMillis(now),
+    });
+    if (decided.instanceId === selection.instanceId) {
+      return { command, accountRoute, pick: decided.pick };
+    }
+    const modelSelection = { ...selection, instanceId: decided.instanceId };
+    // A restart resumes the native thread, which a busy session refuses. The automatic
+    // move must not refuse the user's message, so the thread keeps its account.
+    const nativeThread = dispatchProviderThread(projection, command, false);
+    if (
+      decided.pick !== null &&
+      nativeThread !== undefined &&
+      nativeThread.providerInstanceId !== decided.instanceId
+    ) {
+      const plan = yield* providerSwitchService
+        .plan({
+          projection: {
+            ...projection,
+            thread: {
+              ...thread,
+              modelSelection: {
+                ...thread.modelSelection,
+                instanceId: nativeThread.providerInstanceId,
+              },
+            },
+          },
+          targetModelSelection: modelSelection,
+        })
+        .pipe(mapDispatchError(command));
+      if (plan.transition.type === "restart_and_resume") {
+        for (const session of projection.providerSessions) {
+          if (
+            plan.releaseProviderSessionIds.includes(session.id) &&
+            (yield* sessionHasBackgroundWork(session, projection.providerThreads))
+          ) {
+            return {
+              command: {
+                ...command,
+                modelSelection: { ...selection, instanceId: thread.providerInstanceId },
+              },
+              accountRoute,
+              pick: null,
+            };
+          }
+        }
+      }
+    }
+    return { command: { ...command, modelSelection }, accountRoute, pick: decided.pick };
+  });
 
   /** The driver when this provider runs `/goal` natively, else undefined. */
   const goalDriverFor = Effect.fn("Orchestrator.goalDriverFor")(function* (
@@ -5236,6 +5381,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 stack: null,
               },
             ],
+      ...(pinnedAfter({
+        pinned: false,
+        pick:
+          isUserClientCommand(command)
+            ? (command as { readonly accountPick?: OrchestrationV2AccountPick }).accountPick
+            : undefined,
+        named: "accountNamed" in command && command.accountNamed === true,
+      })
+        ? { accountRoute: { pinned: true } }
+        : {}),
       ...(command.linkOrigin === undefined ? {} : { linkOrigin: command.linkOrigin }),
       // Only stamped work names a remote parent, so a client cannot claim one.
       ...(command.linkOrigin !== undefined && command.delegatedFrom !== undefined
@@ -7019,6 +7174,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         case "provider.switch":
           return {
             ...thread,
+            // Only clients send provider.switch, so its accountPick is the user's.
+            ...(command.type === "provider.switch" && command.accountPick !== undefined
+              ? {
+                  accountRoute: {
+                    ...thread.accountRoute,
+                    pinned: command.accountPick === "manual",
+                  },
+                }
+              : {}),
             providerInstanceId: command.modelSelection.instanceId,
             modelSelection: command.modelSelection,
             updatedAt: now,
@@ -8955,7 +9119,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
-    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+    incoming: Extract<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     options?: {
@@ -8963,6 +9127,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       readonly askingProviderThreadId?: ProviderThreadId | undefined;
     },
   ) {
+    let command = incoming;
     yield* ensureWithinTurnInputLimit(command, command.text);
     const keepRunIds = [
       command.manualContinuationOfRunId,
@@ -9035,6 +9200,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: projection.thread,
       });
       return;
+    }
+    const routed = yield* routeDispatch(projection, command);
+    command = routed.command;
+    if (routed.accountRoute !== undefined) {
+      const event = yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.metadata-updated",
+        threadId: command.threadId,
+        occurredAt: yield* DateTime.now,
+        payload: { ...projection.thread, accountRoute: routed.accountRoute },
+      });
+      projection = applyToProjection(projection, event);
     }
     const destination = command.modelSelection ?? projection.thread.modelSelection;
     const queuedDestination =
@@ -10963,6 +11142,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: command.threadId,
         request: { type: "provider-turn.start", runId },
       } satisfies PendingOrchestrationEffectV2;
+      if (routed.pick !== null) {
+        yield* emitEvent({
+          type: "turn-item.updated",
+          threadId: command.threadId,
+          runId,
+          nodeId: rootNodeId,
+          providerInstanceId: modelSelection.instanceId,
+          occurredAt: now,
+          payload: accountNotice(routed.pick, {
+            threadId: command.threadId,
+            runId,
+            nodeId: rootNodeId,
+            ordinal,
+            now,
+          }),
+        });
+      }
       if (dispatchMode.type !== "defer_start") {
         yield* Ref.update(effects, (existing) => [...existing, pendingEffect]);
       }
@@ -11990,7 +12186,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       occurredAt: now,
       payload: checkpointScope,
     });
-    if (handoffTurnItem !== null) {
+    const reasonItem: OrchestrationV2TurnItem | null =
+      routed.pick === null
+        ? handoffTurnItem
+        : handoffTurnItem?.type === "handoff"
+          ? { ...handoffTurnItem, accountRoutePick: routed.pick }
+          : accountNotice(routed.pick, {
+              threadId: command.threadId,
+              runId,
+              nodeId: rootNodeId,
+              ordinal,
+              now,
+            });
+    if (reasonItem !== null) {
       yield* emitEvent({
         type: "turn-item.updated",
         threadId: command.threadId,
@@ -11998,7 +12206,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nodeId: rootNodeId,
         providerInstanceId: modelSelection.instanceId,
         occurredAt: now,
-        payload: handoffTurnItem,
+        payload: reasonItem,
       });
     }
     yield* emitEvent({
@@ -12314,11 +12522,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         text: command.task,
         attachments: [],
         modelSelection: command.modelSelection,
+        ...("accountNamed" in command ? { accountNamed: command.accountNamed } : {}),
         dispatchMode:
           command.workspaceStrategy === undefined
             ? { type: "start_immediately" }
             : { type: "defer_start", workspaceStrategy: command.workspaceStrategy },
-      } satisfies Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>;
+      } satisfies Extract<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }>;
       yield* dispatchMessage(childMessageCommand, events, effects);
 
       const childProjection = yield* getProjectionWithPendingEvents(childThreadId, events);
