@@ -610,6 +610,35 @@ export const sameThreadGroup = (
   b: ThreadGroup | null | undefined,
 ) => a?.id === b?.id && a?.name === b?.name && iconKey(a?.icon) === iconKey(b?.icon);
 
+/** Whether a user chose the account (`manual`) or asked for the router again (`auto`). */
+export const OrchestrationV2AccountPick = Schema.Literals(["manual", "auto"]);
+export type OrchestrationV2AccountPick = typeof OrchestrationV2AccountPick.Type;
+
+/** Why the account router chose an account. */
+export const OrchestrationV2AccountRouteReason = Schema.Literals([
+  "soonest_weekly_reset",
+  "manual_order",
+  "weekly_low",
+  "session_exhausted",
+  "usage_limit_failure",
+]);
+export type OrchestrationV2AccountRouteReason = typeof OrchestrationV2AccountRouteReason.Type;
+
+export const OrchestrationV2AccountRoutePick = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  reason: OrchestrationV2AccountRouteReason,
+});
+export type OrchestrationV2AccountRoutePick = typeof OrchestrationV2AccountRoutePick.Type;
+
+/** A thread's account router state. It is on the thread detail only, and never sent to guests. */
+export const OrchestrationV2AccountRoute = Schema.Struct({
+  pinned: Schema.Boolean,
+  failoverRunId: Schema.optional(RunId),
+  /** Accounts this failover chain already left. Never a target again until the list is cleared. */
+  failoverTried: Schema.optional(Schema.Array(ProviderInstanceId)),
+});
+export type OrchestrationV2AccountRoute = typeof OrchestrationV2AccountRoute.Type;
+
 export const OrchestrationV2AppThread = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
@@ -708,6 +737,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
       }),
     ),
   ),
+  accountRoute: Schema.optional(OrchestrationV2AccountRoute),
   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
 });
 export type OrchestrationV2AppThread = typeof OrchestrationV2AppThread.Type;
@@ -2433,6 +2463,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       message: Schema.String,
       level: Schema.optional(OrchestrationV2SystemNoticeLevel),
       mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
+      /** Set when the account router chose an account and no handoff item records it. */
+      accountRoutePick: Schema.optional(OrchestrationV2AccountRoutePick),
     }),
     Schema.Struct({
       ...base,
@@ -2466,6 +2498,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
         "manual_context",
       ]),
       summary: Schema.optional(Schema.String),
+      /** Set when the account router chose the target account. */
+      accountRoutePick: Schema.optional(OrchestrationV2AccountRoutePick),
     }),
     Schema.Struct({
       ...base,
@@ -3666,6 +3700,76 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
 ]);
 export type OrchestrationV2DomainEventJson = typeof OrchestrationV2DomainEventJson.Type;
 
+const OrchestrationV2MessageDispatchCommand = Schema.Struct({
+  type: Schema.Literal("message.dispatch"),
+  notification: Schema.optional(OrchestrationV2Notification),
+  /** Sends this pending guest message; the server uses the guest's text, not `text`. */
+  guestMessageId: Schema.optional(GuestMessageId),
+  ...OrchestrationV2CreationFields,
+  scheduledTaskId: Schema.optional(ScheduledTaskId),
+  senderThreadId: Schema.optional(ThreadId),
+  linkedSender: Schema.optional(OrchestrationV2LinkedSender),
+  idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
+  /** Start a new provider session without the thread's earlier context. Never steers. */
+  freshContext: Schema.optional(Schema.Boolean),
+  /** Asks the run for a result as data matching this JSON Schema. Never steers. */
+  outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
+  commandId: CommandId,
+  threadId: ThreadId,
+  messageId: MessageId,
+  text: Schema.String,
+  context: Schema.optional(OrchestrationMessageContext),
+  attachments: Schema.Array(ChatAttachment),
+  titleSeed: Schema.optional(TrimmedNonEmptyString),
+  modelSelection: Schema.optional(ModelSelection),
+  /** Honoured only from a user client; see the account router. */
+  accountPick: Schema.optional(OrchestrationV2AccountPick),
+  sourcePlanRef: Schema.optional(Schema.Struct({ threadId: ThreadId, planId: PlanId })),
+  restartContinuationOfRunId: Schema.optional(RunId),
+  usageLimitContinuationOfRunId: Schema.optional(RunId),
+  manualContinuationOfRunId: Schema.optional(RunId),
+  steerFollowUpOfRunId: Schema.optional(RunId),
+  steerFollowUpAfterRunOrdinal: Schema.optional(NonNegativeInt),
+  usageLimitRecoveryRequestId: Schema.optional(CommandId),
+  deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
+  explicitQueue: Schema.optional(Schema.Literal(true)),
+  delegatedCompletion: Schema.optional(
+    Schema.Struct({
+      parentRunId: RunId,
+      generation: PositiveInt,
+      taskIds: Schema.Array(NodeId),
+    }),
+  ),
+  dispatchMode: Schema.Union([
+    Schema.Struct({
+      type: Schema.Literal("defer_start"),
+      workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
+    }),
+    Schema.Struct({ type: Schema.Literal("steer_active"), targetRunId: RunId }),
+    Schema.Struct({ type: Schema.Literal("restart_active"), targetRunId: RunId }),
+    Schema.Struct({ type: Schema.Literal("queue_after_active") }),
+    Schema.Struct({ type: Schema.Literal("start_immediately") }),
+  ]),
+});
+
+const OrchestrationV2DelegatedTaskRequestCommand = Schema.Struct({
+  type: Schema.Literal("delegated_task.request"),
+  ...OrchestrationV2CreationFields,
+  commandId: CommandId,
+  parentThreadId: ThreadId,
+  parentRunId: RunId,
+  parentNodeId: NodeId,
+  task: TrimmedNonEmptyString,
+  title: Schema.optional(TrimmedNonEmptyString),
+  modelSelection: ModelSelection,
+  runtimeMode: RuntimeMode,
+  interactionMode: ProviderInteractionMode,
+  workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
+  // Defaults to settled_only; fire-and-forget wakes require always.
+  completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
+  createdAt: Schema.optional(Schema.DateTimeUtc),
+});
+
 export const OrchestrationV2Command = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("thread.stop"),
@@ -3999,55 +4103,7 @@ export const OrchestrationV2Command = Schema.Union([
     providerSessionId: ProviderSessionId,
     reason: Schema.optional(Schema.String),
   }),
-  Schema.Struct({
-    type: Schema.Literal("message.dispatch"),
-    notification: Schema.optional(OrchestrationV2Notification),
-    /** Sends this pending guest message; the server uses the guest's text, not `text`. */
-    guestMessageId: Schema.optional(GuestMessageId),
-    ...OrchestrationV2CreationFields,
-    scheduledTaskId: Schema.optional(ScheduledTaskId),
-    senderThreadId: Schema.optional(ThreadId),
-    linkedSender: Schema.optional(OrchestrationV2LinkedSender),
-    idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
-    /** Start a new provider session without the thread's earlier context. Never steers. */
-    freshContext: Schema.optional(Schema.Boolean),
-    /** Asks the run for a result as data matching this JSON Schema. Never steers. */
-    outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
-    commandId: CommandId,
-    threadId: ThreadId,
-    messageId: MessageId,
-    text: Schema.String,
-    context: Schema.optional(OrchestrationMessageContext),
-    attachments: Schema.Array(ChatAttachment),
-    titleSeed: Schema.optional(TrimmedNonEmptyString),
-    modelSelection: Schema.optional(ModelSelection),
-    sourcePlanRef: Schema.optional(Schema.Struct({ threadId: ThreadId, planId: PlanId })),
-    restartContinuationOfRunId: Schema.optional(RunId),
-    usageLimitContinuationOfRunId: Schema.optional(RunId),
-    manualContinuationOfRunId: Schema.optional(RunId),
-    steerFollowUpOfRunId: Schema.optional(RunId),
-    steerFollowUpAfterRunOrdinal: Schema.optional(NonNegativeInt),
-    usageLimitRecoveryRequestId: Schema.optional(CommandId),
-    deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
-    explicitQueue: Schema.optional(Schema.Literal(true)),
-    delegatedCompletion: Schema.optional(
-      Schema.Struct({
-        parentRunId: RunId,
-        generation: PositiveInt,
-        taskIds: Schema.Array(NodeId),
-      }),
-    ),
-    dispatchMode: Schema.Union([
-      Schema.Struct({
-        type: Schema.Literal("defer_start"),
-        workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
-      }),
-      Schema.Struct({ type: Schema.Literal("steer_active"), targetRunId: RunId }),
-      Schema.Struct({ type: Schema.Literal("restart_active"), targetRunId: RunId }),
-      Schema.Struct({ type: Schema.Literal("queue_after_active") }),
-      Schema.Struct({ type: Schema.Literal("start_immediately") }),
-    ]),
-  }),
+  OrchestrationV2MessageDispatchCommand,
   Schema.Struct({
     type: Schema.Literal("prepared-run.release"),
     commandId: CommandId,
@@ -4190,23 +4246,7 @@ export const OrchestrationV2Command = Schema.Union([
     sourcePoint: OrchestrationV2ThreadForkSourcePoint,
     createdAt: Schema.optional(Schema.DateTimeUtc),
   }),
-  Schema.Struct({
-    type: Schema.Literal("delegated_task.request"),
-    ...OrchestrationV2CreationFields,
-    commandId: CommandId,
-    parentThreadId: ThreadId,
-    parentRunId: RunId,
-    parentNodeId: NodeId,
-    task: TrimmedNonEmptyString,
-    title: Schema.optional(TrimmedNonEmptyString),
-    modelSelection: ModelSelection,
-    runtimeMode: RuntimeMode,
-    interactionMode: ProviderInteractionMode,
-    workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
-    // Defaults to settled_only; fire-and-forget wakes require always.
-    completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
-    createdAt: Schema.optional(Schema.DateTimeUtc),
-  }),
+  OrchestrationV2DelegatedTaskRequestCommand,
   Schema.Struct({
     type: Schema.Literal("delegated_task.wake-policy"),
     commandId: CommandId,
@@ -4242,12 +4282,27 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     modelSelection: ModelSelection,
+    accountPick: Schema.optional(OrchestrationV2AccountPick),
   }),
 ]);
 export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
+/** Set for an account a scheduled task, MCP call or delegation named; it pins the thread. */
+const AccountNamed = { accountNamed: Schema.optional(Schema.Literal(true)) };
+
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
+  // The public commands, plus fields a client cannot carry: decoding them there drops these.
+  OrchestrationV2MessageDispatchCommand.mapFields((fields) => ({
+    ...fields,
+    ...AccountNamed,
+    /** The usage-limit failover of this run onto another account. */
+    accountFailoverOfRunId: Schema.optional(RunId),
+  })),
+  OrchestrationV2DelegatedTaskRequestCommand.mapFields((fields) => ({
+    ...fields,
+    ...AccountNamed,
+  })),
   // The server issues this after checking the value against the run's declared schema.
   Schema.Struct({
     type: Schema.Literal("run.output.submit"),
@@ -4667,6 +4722,7 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   title: TrimmedNonEmptyString,
   generateTitle: Schema.optional(Schema.Boolean),
   modelSelection: ModelSelection,
+  accountPick: Schema.optional(OrchestrationV2AccountPick),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   workspaceStrategy: Schema.Union([
