@@ -1,3 +1,4 @@
+import { resolveAccountAuto } from "@t3tools/client-runtime/account-router-rows";
 import { describe, expect, it } from "vite-plus/test";
 
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
@@ -7,7 +8,6 @@ import type { ServerConfig } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
 
 import {
-  resolveAccountAuto,
   buildModelOptions,
   describeUnavailableModelSelection,
   groupByProvider,

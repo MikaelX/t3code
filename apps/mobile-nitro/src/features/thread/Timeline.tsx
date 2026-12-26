@@ -1,3 +1,5 @@
+import type { ServerSettings } from "@t3tools/contracts/settings";
+import { accountRouteLine } from "@t3tools/client-runtime/account-router-rows";
 import { useAtomValue } from "@effect/atom-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -122,6 +124,7 @@ import {
   ThreadModelSwitchNote,
   ThreadMovedDivider,
 } from "./ThreadHandoffRow.tsx";
+import { serverEnvironment } from "../../state/server.ts";
 import { ViewedImages } from "./ViewedImages.tsx";
 import {
   AttachmentFileCard,
@@ -961,6 +964,9 @@ const UserMessage = memo(function UserMessage(props: {
   );
 });
 
+const noRouteSettings = Atom.make<ServerSettings | null>(null).pipe(
+  Atom.withLabel("nitro:timeline:route:none"),
+);
 const noStreamingText = Atom.make<string | null>(null);
 const noThread = Atom.make(null);
 const selectThreadTitle = (shell: { readonly title: string } | null) => shell?.title.trim();
@@ -1659,6 +1665,12 @@ const WorkRow = memo(function WorkRow(props: {
   const readTitle = readShellTitle || readTarget?.title;
   const mcpSignIn = useMcpSignIn(threadRef.environmentId, item);
   const openAgentThread = useOpenAgentThread();
+  const routePick = item.type === "system_notice" ? item.accountRoutePick : undefined;
+  const routeSettings = useAtomValue(
+    routePick === undefined
+      ? noRouteSettings
+      : serverEnvironment.settingsValueAtom(threadRef.environmentId),
+  );
   if (item.type === "error" && item.status === "failed") return <ErrorRow row={row} />;
   const workEntry =
     liveReasoningText !== null && liveReasoningText !== row.workEntry.detail
@@ -1672,7 +1684,11 @@ const WorkRow = memo(function WorkRow(props: {
   const answerPreview = answer
     ? getQuestionAnswerHistory(answer, userInputRequestQuestions(item), m).preview
     : null;
-  const label = readTitle || (row.groupStandIn?.label ?? workEntryRowLabel(workEntry, expanded, m));
+  // A notice the account router wrote names the account and why it was chosen.
+  const label =
+    routePick === undefined
+      ? readTitle || (row.groupStandIn?.label ?? workEntryRowLabel(workEntry, expanded, m))
+      : accountRouteLine(routeSettings, routePick, m);
   const commandNotice =
     !expanded && item.type === "notification" && item.summary === label
       ? commandNotificationLabel(item)

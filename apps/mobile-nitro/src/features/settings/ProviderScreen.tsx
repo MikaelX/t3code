@@ -1,3 +1,5 @@
+import { supportsAccountRouter } from "@t3tools/client-runtime/account-router";
+import { withUseInAccountRouter } from "@t3tools/contracts/providerInstance";
 import { useAtomValue } from "@effect/atom-react";
 import {
   canManageProviderAccount,
@@ -372,6 +374,17 @@ function ProviderDetail(props: {
         />
       ) : null}
     </GroupedSection>,
+    row.driver === "claudeAgent" &&
+    supportsAccountRouter(environment.serverConfig.environment.capabilities) ? (
+      <GroupedSection key="account-router">
+        <ToggleRow
+          title={m(msg("Use in account router"))}
+          value={instance.useInAccountRouter === true}
+          disabled={disabled}
+          onChange={(use) => void saveNow(withUseInAccountRouter(instance, instance.driver, use))}
+        />
+      </GroupedSection>
+    ) : null,
     provider ? (
       <ProviderVersionSection
         key="version"

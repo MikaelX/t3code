@@ -271,11 +271,11 @@ export async function moveUnsentNewChats(
       if (sameMachine) {
         setNewChatTarget(moved, picks);
       } else {
-        const { modelSelection, attachments, ...rest } = picks;
+        const { modelSelection, accountPick, attachments, ...rest } = picks;
         const settings = {
           ...rest,
           ...(modelSelection && findModelOption(config, models, modelSelection)
-            ? { modelSelection }
+            ? { modelSelection, ...(accountPick ? { accountPick } : {}) }
             : {}),
         };
         const movedKey = `${to.environmentId}:${newChat.threadId}`;
@@ -508,6 +508,7 @@ export async function startNewChat(input: {
     attachments: input.attachments,
     title,
     modelSelection,
+    ...(settings.accountPick ? { accountPick: settings.accountPick } : {}),
     runtimeMode,
     interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
     projectId: project.id,

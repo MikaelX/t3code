@@ -1,4 +1,8 @@
 import {
+  accountPickForDispatch,
+  supportsAccountRouter,
+} from "@t3tools/client-runtime/account-router";
+import {
   type ActiveTurnComposerAction,
   resolveComposerDispatchMode,
 } from "@t3tools/client-runtime/state/composer-dispatch";
@@ -33,6 +37,8 @@ import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { OrchestrationV2AccountPick } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { restoreAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 import { draftModelPickMatchesThread, modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Option from "effect/Option";
@@ -44,6 +50,11 @@ import { connectionAtomRuntime } from "../connection/runtime.ts";
 import { currentAppState, onAppStateChange } from "../platform/deviceSignals.ts";
 import { randomUUID } from "../platform/native.ts";
 import { environmentCatalog, environmentPresentations, environmentShell } from "./environments.ts";
+import {
+  withModelPick,
+  withoutSentAccountPick,
+  withoutStaleAccount,
+} from "./composerAccountPick.ts";
 import { readPreferences } from "./preferences.ts";
 import { appAtomRegistry } from "./registry.ts";
 import { serverEnvironment } from "./server.ts";
@@ -272,6 +283,8 @@ type ThreadRef = { readonly environmentId: EnvironmentId; readonly threadId: Thr
 export type ComposerSettings = {
   readonly modelSelection?: ModelSelection;
   readonly runtimeMode?: RuntimeMode;
+  /** The account choice no send has carried yet. */
+  readonly accountPick?: OrchestrationV2AccountPick;
 };
 
 const composerSettingsFamily = Atom.family((_key: string) =>
@@ -294,10 +307,24 @@ function updateComposerSettings(
  * provider instance is saved on the thread at once; one on another instance replaces the live
  * session, so it waits in the composer for the next message.
  */
-export function selectThreadModel(ref: ThreadRef, modelSelection: ModelSelection) {
+export function selectThreadModel(
+  ref: ThreadRef,
+  modelSelection: ModelSelection,
+  account: {
+    /** The account the picker showed; without it, the pick's or the thread's. */
+    readonly shownInstanceId?: ProviderInstanceId | null | undefined;
+    /** "Auto" names its own choice. */
+    readonly accountPick?: OrchestrationV2AccountPick;
+  } = {},
+) {
   const pick = { ...modelSelection };
-  updateComposerSettings(ref, (current) => ({ ...current, modelSelection: pick }));
   const thread = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
+  updateComposerSettings(ref, (current) =>
+    withModelPick(current, pick, {
+      ...account,
+      threadInstanceId: thread?.modelSelection.instanceId ?? null,
+    }),
+  );
   if (thread?.modelSelection.instanceId !== pick.instanceId) return;
   void runAtomCommand(appAtomRegistry, threadEnvironment.setModelSelection, {
     environmentId: ref.environmentId,
@@ -352,6 +379,36 @@ export function setComposerRuntimeMode(ref: ThreadRef, runtimeMode: RuntimeMode)
   updateComposerSettings(ref, (current) => ({ ...current, runtimeMode }));
 }
 
+/** The draft's account choice, only for a server with the account router. */
+export function sentAccountPick(ref: ThreadRef): OrchestrationV2AccountPick | undefined {
+  return accountPickForDispatch({
+    supported: supportsAccountRouter(
+      appAtomRegistry.get(serverEnvironment.configValueAtom(ref.environmentId))?.environment
+        .capabilities,
+    ),
+    draftPick: appAtomRegistry.get(composerSettingsAtom(ref)).accountPick,
+  });
+}
+
+/** A pick is spent by the send that carried it; one made since belongs to the next message. */
+export function forgetSentAccountPick(
+  ref: ThreadRef,
+  sent: OrchestrationV2AccountPick | undefined,
+) {
+  updateComposerSettings(ref, (current) => withoutSentAccountPick(current, sent));
+}
+
+/** A thread the server moved to another account takes the draft's account with it. */
+export function dropStaleAccountPick(
+  ref: ThreadRef,
+  previousThreadInstanceId: ProviderInstanceId | null,
+  threadInstanceId: ProviderInstanceId | null,
+) {
+  updateComposerSettings(ref, (current) =>
+    withoutStaleAccount(current, previousThreadInstanceId, threadInstanceId),
+  );
+}
+
 const BUSY_THREAD_STATUSES: ReadonlySet<string> = new Set([
   "preparing",
   "queued",
@@ -402,6 +459,7 @@ export function sendMessage(
           activeTurnDefault: readPreferences().followUpBehavior,
           ...(input.canSteer === undefined ? {} : { canSteer: input.canSteer }),
         });
+  const accountPick = sentAccountPick(input);
   const runtimeMode = settings.runtimeMode ?? thread.projection.thread.runtimeMode;
   const interactionMode = thread.projection.thread.interactionMode;
   const compaction = input.compactFirst
@@ -417,6 +475,7 @@ export function sendMessage(
             idleCompaction: "onReturn",
           },
           ...(modelSelection ? { modelSelection } : {}),
+          ...(accountPick ? { accountPick } : {}),
           runtimeMode,
           interactionMode,
           dispatchMode: "queue",
@@ -440,6 +499,7 @@ export function sendMessage(
           ...(input.context === undefined ? {} : { context: input.context }),
         },
         ...(modelSelection ? { modelSelection } : {}),
+        ...(accountPick ? { accountPick } : {}),
         runtimeMode,
         interactionMode,
         dispatchMode,
@@ -452,6 +512,7 @@ export function sendMessage(
       ? send()
       : compaction.then((result) => (result._tag === "Success" ? send() : result))
   ).then((result) => {
+    if (result._tag === "Success") forgetSentAccountPick(input, accountPick);
     if (result._tag === "Success" && pick !== undefined) {
       updateComposerSettings(input, ({ modelSelection: current, ...rest }) =>
         current === pick ? rest : { ...rest, ...(current ? { modelSelection: current } : {}) },
