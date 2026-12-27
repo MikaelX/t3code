@@ -1,4 +1,9 @@
-import { decideDispatchAccount, isUserClientCommand, pinnedAfter } from "./accountRouteDispatch.ts";
+import {
+  decideDispatchAccount,
+  isUserClientCommand,
+  pinnedAfter,
+  unrankedDispatchAccount,
+} from "./accountRouteDispatch.ts";
 import { accountRouterPool, deriveAccountBlocks } from "./accountRouter.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
@@ -2212,6 +2217,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const tried = route?.failoverTried ?? [];
     const run = latestExecutedRun(projection.runs);
     const target = command.modelSelection?.instanceId;
+    const now = yield* DateTime.now;
+    // As in the candidate query: recovery's own snooze until the reset does not count.
+    const snoozed =
+      thread.snoozedUntil != null &&
+      DateTime.isGreaterThan(thread.snoozedUntil, now) &&
+      !(
+        thread.limitRecovery?.snooze === true &&
+        thread.limitRecovery.runId === failedRunId &&
+        Date.parse(thread.limitRecovery.resetAt) === DateTime.toEpochMillis(thread.snoozedUntil)
+      );
+    const parentId =
+      thread.lineage.relationshipToParent === "subagent" ? thread.lineage.parentThreadId : null;
+    const parent =
+      parentId === null
+        ? null
+        : yield* projectionStore.findThread(parentId).pipe(mapDispatchError(command));
     const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
     const pool = accountRouterPool({
       settings,
@@ -2233,6 +2254,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       thread.archivedAt !== null ||
       thread.deletedAt !== null ||
       thread.settledOverride === "settled" ||
+      snoozed ||
+      (parent !== null &&
+        (parent.settledOverride === "settled" ||
+          parent.archivedAt !== null ||
+          parent.deletedAt !== null)) ||
       projection.runtimeRequests.some((request) => request.status === "pending")
     ) {
       return yield* new OrchestratorDispatchError({
@@ -2310,10 +2336,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const adapter = yield* providerAdapters.get(selection.instanceId).pipe(Effect.option);
     const now = yield* DateTime.now;
     const providers = yield* providerRegistry.value.getProviders;
-    const failures = yield* projectionStore
-      .getAccountUsageFailures({ now, instanceIds: pool })
-      .pipe(mapDispatchError(command));
-    const decided = decideDispatchAccount({
+    const input = {
       pool,
       threadInstanceId: anchorInstanceId,
       requestedInstanceId: selection.instanceId,
@@ -2327,15 +2350,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       model: selection.model,
       providers,
       order: settings.providerOrder,
-      blocks: deriveAccountBlocks({ failures, providers, now: DateTime.toEpochMillis(now) }),
       now: DateTime.toEpochMillis(now),
-    });
-    if (decided.instanceId === selection.instanceId) {
-      return { command, accountRoute, pick: decided.pick };
+    };
+    let decided = unrankedDispatchAccount(input);
+    if (decided === null) {
+      const failures = yield* projectionStore
+        .getAccountUsageFailures({ now, instanceIds: pool })
+        .pipe(mapDispatchError(command));
+      const blocks = deriveAccountBlocks({ failures, providers, now: input.now });
+      decided = decideDispatchAccount({ ...input, blocks });
     }
     const modelSelection = { ...selection, instanceId: decided.instanceId };
     // A restart resumes the native thread, which a busy session refuses. The automatic
-    // move must not refuse the user's message, so the thread keeps its account.
+    // move must not refuse the user's message, so the thread keeps its account. That holds
+    // too when a stale draft already names the account the router chose.
     const nativeThread = dispatchProviderThread(projection, command, false);
     if (
       decided.pick !== null &&
@@ -2375,7 +2403,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       }
     }
-    return { command: { ...command, modelSelection }, accountRoute, pick: decided.pick };
+    return {
+      command:
+        decided.instanceId === selection.instanceId ? command : { ...command, modelSelection },
+      accountRoute,
+      pick: decided.pick,
+    };
   });
 
   /** The driver when this provider runs `/goal` natively, else undefined. */

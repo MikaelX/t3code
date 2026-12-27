@@ -828,6 +828,19 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
   );
 
+  it.live.skipIf(windowsHost)(
+    "keeps an account's sessions when its account router use changes",
+    () =>
+      Effect.gen(function* () {
+        const { registry, mutator, instanceId, entry } = yield* makeClaudeResetRegistry("allowed");
+        const instance = yield* registry.getInstance(instanceId);
+        for (const useInAccountRouter of [true, false]) {
+          yield* mutator.reconcile({ [instanceId]: { ...entry, useInAccountRouter } });
+          expect(yield* registry.getInstance(instanceId)).toBe(instance);
+        }
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.live.skipIf(windowsHost)("refreshes Claude usage after redeeming a reset", () =>
     Effect.gen(function* () {
       const { registry, instanceId } = yield* makeClaudeResetRegistry("allowed");

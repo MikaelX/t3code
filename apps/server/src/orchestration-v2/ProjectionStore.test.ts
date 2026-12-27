@@ -9531,6 +9531,27 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             failure.failedAt === DateTime.formatIso(DateTime.subtract(now, { minutes: 5 })),
         ),
       );
+
+      // Both read the few usage-limit failures from their partial index, never every turn item.
+      const { statements, tracer } = traceSqlStatements();
+      yield* store
+        .getAccountUsageFailures({ now, instanceIds: [candidates[0]!.instanceId] })
+        .pipe(Effect.withTracer(tracer));
+      yield* store.getAccountFailoverCandidates({ now }).pipe(Effect.withTracer(tracer));
+      const sql = yield* SqlClient.SqlClient;
+      const scans = yield* Effect.forEach(statements, (query) =>
+        sql
+          .unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${query}`)
+          .pipe(
+            Effect.map((rows) =>
+              rows.flatMap((row) => (row.detail.startsWith("SCAN") ? [row.detail] : [])),
+            ),
+          ),
+      );
+      assert.deepEqual(scans, [
+        ["SCAN item USING INDEX orchestration_v2_projection_turn_items_usage_limit_idx"],
+        ["SCAN failure USING INDEX orchestration_v2_projection_turn_items_usage_limit_idx"],
+      ]);
     }),
   );
 
