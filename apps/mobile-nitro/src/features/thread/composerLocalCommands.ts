@@ -373,7 +373,7 @@ export async function startSideChat(
     };
   }
   unconfirmedForks.clear(input.source, turnId, turnKey);
-  forgetSentAccountPick(input.source, accountPick);
+  forgetSentAccountPick(input.source, accountPick, input.modelSelection?.instanceId);
   armLiveActivityForThread(targetRef);
   return { _tag: "Started", ref: targetRef };
 }

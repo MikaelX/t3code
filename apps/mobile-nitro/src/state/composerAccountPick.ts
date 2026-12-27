@@ -1,5 +1,6 @@
 /** How the composer's pending account choice moves with its model pick and its sends. */
 import {
+  isSentAccountPick,
   isStaleDraftAccount,
   nextDraftAccountPick,
   renewedDraftThreadAccount,
@@ -48,9 +49,16 @@ export function withModelPick<Draft extends AccountDraft>(
 /** A pick is spent by the send that carried it; one made since belongs to the next message. */
 export function withoutSentAccountPick<Draft extends AccountDraft>(
   draft: Draft,
-  sent: OrchestrationV2AccountPick | undefined,
+  sentPick: OrchestrationV2AccountPick | undefined,
+  sentInstanceId: ProviderInstanceId | undefined,
 ): Draft {
-  if (sent === undefined || draft.accountPick !== sent) return draft;
+  const spent = isSentAccountPick({
+    sentPick,
+    sentInstanceId,
+    draftPick: draft.accountPick,
+    draftInstanceId: draft.modelSelection?.instanceId,
+  });
+  if (!spent) return draft;
   const { accountPick: _, ...rest } = draft;
   return rest as Draft;
 }

@@ -217,7 +217,7 @@ export async function resumeThreadRun(ref: ThreadRef, modelSelection: ModelSelec
     resumeQueue: command(threadEnvironment.resumeThreadQueue),
   });
   if (result._tag === "Success") {
-    forgetSentAccountPick(ref, accountPick);
+    forgetSentAccountPick(ref, accountPick, modelSelection?.instanceId);
     armLiveActivityForThread(ref);
   }
   return result;

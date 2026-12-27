@@ -184,6 +184,25 @@ export function accountPickForDispatch(input: {
   return input.supported ? (input.draftPick ?? undefined) : undefined;
 }
 
+/**
+ * Whether the draft still holds the pick a send carried. One made while it was sent, also of
+ * another account, belongs to the next message.
+ */
+export function isSentAccountPick(input: {
+  readonly sentPick: OrchestrationV2AccountPick | undefined;
+  readonly sentInstanceId: ProviderInstanceId | null | undefined;
+  readonly draftPick: OrchestrationV2AccountPick | null | undefined;
+  readonly draftInstanceId: ProviderInstanceId | null | undefined;
+}): boolean {
+  if (input.sentPick === undefined || input.draftPick !== input.sentPick) return false;
+  // A draft or a send without an account of its own has nothing to compare.
+  return (
+    input.draftInstanceId == null ||
+    input.sentInstanceId == null ||
+    input.draftInstanceId === input.sentInstanceId
+  );
+}
+
 /** Whether the draft still names an account the thread has since moved away from. */
 export function isStaleDraftAccount(input: {
   /** The thread's account when this client last looked; null on first sight. */

@@ -143,7 +143,9 @@ export function useComposerResume(input: ComposerResumeInput) {
           dispatchMode: "start",
         },
       });
-      if (turnResult._tag === "Success") forgetSentAccountPick(threadRef, accountPick);
+      if (turnResult._tag === "Success") {
+        forgetSentAccountPick(threadRef, accountPick, modelSelection?.instanceId);
+      }
       if (turnResult._tag === "Failure" || !hasHeldQueuedRuns) return turnResult;
       clearUsageLimitsFor(routeThreadKey);
       return resumeThreadQueue({ environmentId, input: { threadId } });

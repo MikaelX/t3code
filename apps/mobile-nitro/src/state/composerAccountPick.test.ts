@@ -31,10 +31,12 @@ it("[0001 AC-10] pins another account, keeps the choice on the same one and take
 });
 
 it("[0001 AC-10] forgets only the pick a send carried", () => {
-  const draft = { accountPick: "manual" as const };
-  expect(withoutSentAccountPick(draft, "manual")).toEqual({});
-  expect(withoutSentAccountPick(draft, "auto")).toBe(draft);
-  expect(withoutSentAccountPick(draft, undefined)).toBe(draft);
+  const draft = { accountPick: "manual" as const, modelSelection: on(work) };
+  expect(withoutSentAccountPick(draft, "manual", work)).toEqual({ modelSelection: on(work) });
+  expect(withoutSentAccountPick(draft, "auto", work)).toBe(draft);
+  expect(withoutSentAccountPick(draft, undefined, work)).toBe(draft);
+  // Another account, picked while the send was in flight.
+  expect(withoutSentAccountPick(draft, "manual", claude)).toBe(draft);
 });
 
 it("[0001 AC-10] drops a draft account once the server moved the thread", () => {

@@ -1191,6 +1191,7 @@ function ThreadRouteContent(
     forgetSentAccountPick(
       scopedThreadKey(selectedThread.environmentId, selectedThread.id),
       accountPick,
+      composer.modelSelection?.instanceId,
     );
     armAgentAwarenessLiveActivityForLocalWork({
       environmentId: selectedThread.environmentId,

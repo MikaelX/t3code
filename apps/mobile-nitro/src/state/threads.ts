@@ -394,9 +394,12 @@ export function sentAccountPick(ref: ThreadRef): OrchestrationV2AccountPick | un
 /** A pick is spent by the send that carried it; one made since belongs to the next message. */
 export function forgetSentAccountPick(
   ref: ThreadRef,
-  sent: OrchestrationV2AccountPick | undefined,
+  sentPick: OrchestrationV2AccountPick | undefined,
+  sentInstanceId: ProviderInstanceId | undefined,
 ) {
-  updateComposerSettings(ref, (current) => withoutSentAccountPick(current, sent));
+  updateComposerSettings(ref, (current) =>
+    withoutSentAccountPick(current, sentPick, sentInstanceId),
+  );
 }
 
 /** A thread the server moved to another account takes the draft's account with it. */
@@ -513,7 +516,9 @@ export function sendMessage(
       ? send()
       : compaction.then((result) => (result._tag === "Success" ? send() : result))
   ).then((result) => {
-    if (result._tag === "Success") forgetSentAccountPick(input, accountPick);
+    if (result._tag === "Success") {
+      forgetSentAccountPick(input, accountPick, modelSelection?.instanceId);
+    }
     if (result._tag === "Success" && pick !== undefined) {
       updateComposerSettings(input, ({ modelSelection: current, ...rest }) =>
         current === pick ? rest : { ...rest, ...(current ? { modelSelection: current } : {}) },

@@ -80,6 +80,7 @@ import {
   CODEX_PROVIDER,
   ENVIRONMENT_ID,
   PROJECT_ID,
+  acceptPendingCommand,
   answerRpc,
   dispatchedCommands,
   installFakeEnvironment,
@@ -1884,6 +1885,41 @@ it("[0001 AC-9] keeps an account pick through a failed send, and sends it once",
   await userEvent.keyboard("Second{Enter}");
   await vi.waitFor(() => expect(sends()).toHaveLength(3));
   expect(sends().map((command) => command.accountPick)).toEqual(["manual", "manual", undefined]);
+});
+
+it.each([
+  { sent: "no pick", first: undefined },
+  { sent: "a pick of another account", first: "manual" as const },
+])("[0001 AC-9] keeps an account picked while $sent is being sent", async ({ first }) => {
+  const thread = threadWithHistory(`pick-in-flight-${first ?? "none"}`, 1, CLAUDE_MODEL);
+  const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  let hold = true;
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    capabilities: { accountRouter: true },
+    providers: [CLAUDE_PROVIDER],
+    holdCommand: (command) => hold && command.type === "message.dispatch",
+  });
+  await using _app = await openRoutedThread(thread);
+  useAccountPickStore.getState().setPick(composerTargetKey(ref), first);
+
+  await userEvent.keyboard("First{Enter}");
+  await vi.waitFor(() => expect(sends()).toHaveLength(1));
+  useComposerDraftStore
+    .getState()
+    .setModelSelection(
+      ref,
+      createModelSelection(ProviderInstanceId.make("claude_work"), "claude-opus-4-6"),
+    );
+  useAccountPickStore.getState().setPick(composerTargetKey(ref), "manual");
+  hold = false;
+  await acceptPendingCommand();
+  await expect.element(page.getByTestId("composer-editor")).not.toHaveTextContent("First");
+
+  await userEvent.click(page.getByTestId("composer-editor").first());
+  await userEvent.keyboard("Second{Enter}");
+  await vi.waitFor(() => expect(sends()).toHaveLength(2));
+  expect(sends().map((command) => command.accountPick)).toEqual([first, "manual"]);
 });
 
 it("[0001 AC-9] /side sends the account the user picked", async () => {
