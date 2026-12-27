@@ -666,7 +666,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         setThreadError(threadId, thrownErrorMessage(error, messages) ?? failureMessage);
       }
     } else {
-      forgetSentAccountPick(threadRef, accountPick);
+      forgetSentAccountPick(threadRef, accountPick, context.selectedModelSelection.instanceId);
       clearUsageLimitsFor(routeThreadKey);
     }
     sendInFlightRef.current = false;

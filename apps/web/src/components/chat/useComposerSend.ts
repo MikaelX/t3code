@@ -3,6 +3,7 @@ import {
   supportsAccountRouter,
 } from "@t3tools/client-runtime/account-router";
 import { useAccountPickStore } from "../../accountPickStore";
+import { forgetSentAccountPick } from "./accountPickSend";
 import * as Equal from "effect/Equal";
 import { type M, useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -1658,13 +1659,12 @@ export function useComposerSend(input: ComposerSendInput) {
           handleNewThreadInActiveProject)
         : null;
     // The `/compact` turn goes out first, so it must name the same account as the message.
-    const accountPickKey = composerTargetKey(composerDraftTarget);
     const accountPick = accountPickForDispatch({
       supported: supportsAccountRouter(
         appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId))?.environment
           .capabilities,
       ),
-      draftPick: useAccountPickStore.getState().picks[accountPickKey],
+      draftPick: useAccountPickStore.getState().picks[composerTargetKey(composerDraftTarget)],
     });
     if (failure === null && compactBeforeSend) {
       const compactResult = await startThreadTurn({
@@ -1805,7 +1805,11 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
-        useAccountPickStore.getState().setPick(accountPickKey, undefined);
+        forgetSentAccountPick(
+          composerDraftTarget,
+          accountPick,
+          ctxSelectedModelSelection.instanceId,
+        );
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({
             environmentId,

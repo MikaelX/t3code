@@ -1,12 +1,18 @@
 import {
   accountPickForDispatch,
+  isSentAccountPick,
   supportsAccountRouter,
 } from "@t3tools/client-runtime/account-router";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { OrchestrationV2AccountPick } from "@t3tools/contracts/orchestrationV2";
 
 import { useAccountPickStore } from "../../accountPickStore";
-import { composerTargetKey } from "../../composerDraftStore";
+import {
+  type ComposerThreadTarget,
+  composerTargetKey,
+  useComposerDraftStore,
+} from "../../composerDraftStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { serverEnvironment } from "../../state/server";
 
@@ -23,10 +29,17 @@ export function readAccountPick(threadRef: ScopedThreadRef) {
 
 /** A pick is spent by the send that carried it; one made since belongs to the next message. */
 export function forgetSentAccountPick(
-  threadRef: ScopedThreadRef,
-  sent: OrchestrationV2AccountPick | undefined,
+  target: ComposerThreadTarget,
+  sentPick: OrchestrationV2AccountPick | undefined,
+  sentInstanceId: ProviderInstanceId | undefined,
 ) {
   const store = useAccountPickStore.getState();
-  const key = composerTargetKey(threadRef);
-  if (sent !== undefined && store.picks[key] === sent) store.setPick(key, undefined);
+  const key = composerTargetKey(target);
+  const spent = isSentAccountPick({
+    sentPick,
+    sentInstanceId,
+    draftPick: store.picks[key],
+    draftInstanceId: useComposerDraftStore.getState().getComposerDraft(target)?.activeProvider,
+  });
+  if (spent) store.setPick(key, undefined);
 }

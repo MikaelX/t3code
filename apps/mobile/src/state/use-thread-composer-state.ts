@@ -1,5 +1,6 @@
 import {
   accountPickForDispatch,
+  isSentAccountPick,
   isStaleDraftAccount,
   renewedDraftThreadAccount,
   supportsAccountRouter,
@@ -289,9 +290,17 @@ export function useThreadDraftForThread(input: {
 /** A pick is spent by the send that carried it; one made since belongs to the next message. */
 export function forgetSentAccountPick(
   draftKey: string,
-  sent: OrchestrationV2AccountPick | undefined,
+  sentPick: OrchestrationV2AccountPick | undefined,
+  sentInstanceId: ProviderInstanceId | undefined,
 ) {
-  if (sent !== undefined && getComposerDraftSnapshot(draftKey).accountPick === sent) {
+  const draft = getComposerDraftSnapshot(draftKey);
+  const spent = isSentAccountPick({
+    sentPick,
+    sentInstanceId,
+    draftPick: draft.accountPick,
+    draftInstanceId: draft.modelSelection?.instanceId,
+  });
+  if (spent) {
     updateComposerDraftSettings(draftKey, { accountPick: undefined });
   }
 }
@@ -918,7 +927,7 @@ export function useThreadComposerState(input: {
         clearComposerDraftContent(threadKey, { deferAttachmentCleanup: true });
         const started = await starting;
         if (AsyncResult.isSuccess(started) && started.value) {
-          forgetSentAccountPick(threadKey, draft.accountPick);
+          forgetSentAccountPick(threadKey, draft.accountPick, modelSelection.instanceId);
           scheduleUnusedComposerAttachmentCleanup(attachments);
         } else {
           // Restore with uncapped append; a capped merge could drop attachments added meanwhile.
@@ -1092,7 +1101,7 @@ export function useThreadComposerState(input: {
     if (freshContext) setFreshSessionPending(threadKey, false);
     enqueuePromise.then(
       () => {
-        forgetSentAccountPick(threadKey, draft.accountPick);
+        forgetSentAccountPick(threadKey, draft.accountPick, modelSelection.instanceId);
         // A toggle made while this send was in flight belongs to the next message.
         if (keptFullHistory) setKeepFullHistory(threadKey, false);
         // The outbox now holds the message; a kill before the debounced save would bring the draft back.

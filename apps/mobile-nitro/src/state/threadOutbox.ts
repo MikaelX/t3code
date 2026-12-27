@@ -324,7 +324,7 @@ function pruneDelivered() {
 
 function finish(chat: QueuedNewChat, attachments: DeliveredChat["attachments"] = chat.attachments) {
   releaseSavedModelPick(chat, chat.modelSelection);
-  forgetSentAccountPick(chat, chat.accountPick);
+  forgetSentAccountPick(chat, chat.accountPick, chat.modelSelection.instanceId);
   const { environmentId, threadId, messageId, text, createdAt } = chat;
   appAtomRegistry.set(deliveredChatsAtom, [
     ...appAtomRegistry.get(deliveredChatsAtom),

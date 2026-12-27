@@ -412,7 +412,7 @@ let projects: ReadonlyArray<OrchestrationProjectShell> = [project];
 let holdCommand: (command: OrchestrationV2Command) => boolean = () => false;
 let pendingDispatches: Array<{
   readonly command: OrchestrationV2Command;
-  readonly reply: Deferred.Deferred<never, OrchestrationV2DispatchCommandError>;
+  readonly reply: Deferred.Deferred<{ sequence: number }, OrchestrationV2DispatchCommandError>;
 }> = [];
 let sequence = 1;
 const configSnapshot = () => ({
@@ -488,7 +488,10 @@ const handlers: Record<string, RpcHandler> = {
           thread: shellOf(fork),
         }).pipe(Effect.as({ sequence }));
       }
-      const reply = Deferred.makeUnsafe<never, OrchestrationV2DispatchCommandError>();
+      const reply = Deferred.makeUnsafe<
+        { sequence: number },
+        OrchestrationV2DispatchCommandError
+      >();
       pendingDispatches.push({ command, reply });
       return Deferred.await(reply);
     }),
@@ -623,7 +626,7 @@ export function installFakeEnvironment(
       Pick<OrchestrationProjectShell, "id" | "title"> &
         Partial<Pick<OrchestrationProjectShell, "repositoryIdentity">>
     >;
-    /** Commands left unanswered even when accepting, until `rejectPendingCommand`. */
+    /** Commands left unanswered even when accepting, until `acceptPendingCommand` or `rejectPendingCommand`. */
     readonly holdCommand?: (command: OrchestrationV2Command) => boolean;
     readonly providers?: ReadonlyArray<unknown>;
     readonly settings?: Record<string, unknown>;
@@ -697,6 +700,13 @@ export function pushThreadEvent(event: OrchestrationV2DomainEvent): void {
   if (subscriber === undefined) throw new Error(`No subscription to thread ${event.threadId}`);
   sequence += 1;
   Effect.runSync(Queue.offer(subscriber, { kind: "event", sequence, event }));
+}
+
+/** Answers the oldest unanswered command as accepted. */
+export async function acceptPendingCommand(): Promise<void> {
+  const pending = pendingDispatches.shift();
+  if (!pending) throw new Error("No pending command");
+  await Effect.runPromise(Deferred.succeed(pending.reply, { sequence: sequence + 1 }));
 }
 
 export async function rejectPendingCommand(message: string): Promise<void> {
