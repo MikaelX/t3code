@@ -4,6 +4,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2AccountPick } from "@t3tools/contracts/orchestrationV2";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { StartThreadTurnInput } from "@t3tools/client-runtime/operations";
@@ -45,21 +46,25 @@ export type SideChatMessage = Pick<
   readonly draftAttachments: ReadonlyArray<{ readonly id: string }>;
 };
 
+/** What the composer had selected when the user started the side chat. */
+export type SideChatSettings = {
+  readonly runtimeMode: RuntimeMode;
+  readonly modelSelection: ModelSelection | undefined;
+  readonly accountPick: OrchestrationV2AccountPick | undefined;
+};
+
 /** What a new side chat starts with: a message it sends, or a prompt left unsent in its composer. */
 type SideChatStart = { readonly message?: SideChatMessage; readonly draft?: string };
 
 /**
- * Starts side chats from `threadRef`, or offers none when it is null. `open` forks the thread,
- * sends `message` with `readSettings()` and shows the tab; it resolves false when the side chat did
- * not start. `openDraft` leaves `draft` unsent in the side chat's composer instead, and returns false
- * at once when another side chat is still starting, so the caller can keep what it would have sent.
+ * Starts side chats from `threadRef`, or offers none when it is null. `open` forks the thread, sends
+ * `message` with `settings` (default: the current ones) and shows the tab, or resolves false.
+ * `openDraft` leaves `draft` unsent in the side chat's composer instead, and returns false at once
+ * when another side chat is still starting, so the caller can keep what it would have sent.
  */
 export function useSideChat(input: {
   readonly threadRef: ScopedThreadRef | null;
-  readonly readSettings: () => {
-    readonly runtimeMode: RuntimeMode;
-    readonly modelSelection: ModelSelection | undefined;
-  };
+  readonly readSettings: () => Omit<SideChatSettings, "accountPick">;
   readonly onError: (message: string) => void;
 }) {
   const m = useMessages();
@@ -86,14 +91,12 @@ export function useSideChat(input: {
   const start = async (
     threadRef: ScopedThreadRef,
     content: SideChatStart,
+    settings: SideChatSettings,
     openPanel: ReturnType<typeof startPanelOpen>,
     reuseUnconfirmed = true,
   ): Promise<boolean> => {
     const { message, draft } = content;
-    const { runtimeMode, modelSelection } = input.readSettings();
-    // The composer's unsent account pick holds for the side chat it starts. Read with the model,
-    // before the first await.
-    const accountPick = readAccountPick(threadRef);
+    const { runtimeMode, modelSelection, accountPick } = settings;
     const readShell = (targetThreadId: ThreadId) =>
       readThreadShell(scopeThreadRef(threadRef.environmentId, targetThreadId));
     const turnKey = message === undefined ? undefined : sideChatTurnKey(message);
@@ -163,7 +166,7 @@ export function useSideChat(input: {
     }
     // A reused fork-only side chat not yet loaded at the retry may turn out to have its own run.
     if (reused !== null && sideChatHasStarted(sideChat)) {
-      return start(threadRef, content, openPanel, false);
+      return start(threadRef, content, settings, openPanel, false);
     }
     // A recovered fork may belong to another client even if it still has no messages.
     const discard = () => {
@@ -224,17 +227,24 @@ export function useSideChat(input: {
     openPanel(() => useRightPanelStore.getState().openThread(threadRef, targetThreadId));
     return true;
   };
-  const begin = async (content: SideChatStart) => {
+  const begin = async (content: SideChatStart, sentSettings?: SideChatSettings) => {
     const { threadRef } = input;
     if (!threadRef || pendingRef.current) return false;
+    // The composer's unsent account pick holds for the side chat it starts.
+    const settings = sentSettings ?? {
+      ...input.readSettings(),
+      accountPick: readAccountPick(threadRef),
+    };
     pendingRef.current = true;
-    return start(threadRef, content, startPanelOpen()).finally(() => {
+    return start(threadRef, content, settings, startPanelOpen()).finally(() => {
       pendingRef.current = false;
     });
   };
   return {
     available: input.threadRef !== null,
-    open: useStableCallback((message?: SideChatMessage) => begin(message ? { message } : {})),
+    open: useStableCallback((message?: SideChatMessage, settings?: SideChatSettings) =>
+      begin(message ? { message } : {}, settings),
+    ),
     openDraft: useStableCallback((draft: string) => {
       if (!input.threadRef || pendingRef.current) return false;
       void begin({ draft });

@@ -132,7 +132,7 @@ import {
   referencedThreadContexts,
 } from "./composerSend.logic";
 import { useMultipleModelSend } from "./useMultipleModelSend";
-import type { SideChatMessage } from "./useSideChat";
+import type { SideChatMessage, SideChatSettings } from "./useSideChat";
 import {
   FORK_UNAVAILABLE,
   type ComposerDispatchMode,
@@ -325,7 +325,9 @@ interface ComposerSendInput {
   readonly anchorNewTurn: TimelineFollow["anchorNewTurn"];
   readonly acknowledgeActiveThreadWoke: () => void;
   /** Resolves true once the side chat started and got the message. */
-  readonly onSideChat?: ((message: SideChatMessage | undefined) => Promise<boolean>) | undefined;
+  readonly onSideChat?:
+    | ((message: SideChatMessage | undefined, settings: SideChatSettings) => Promise<boolean>)
+    | undefined;
   /** Refuses `/side` with this reason and keeps the draft. */
   readonly sideChatDisabledReason: string | null;
   readonly handleNewThreadInActiveProject: () => void;
@@ -775,8 +777,14 @@ export function useComposerSend(input: ComposerSendInput) {
         clearComposerDraftContent(composerDraftTarget);
         writeToEditor("");
       }
+      // Selected when the user sent; a change made during the upload belongs to the next message.
+      const settings = {
+        runtimeMode,
+        modelSelection: sendCtx.selectedModelSelection,
+        accountPick,
+      };
       const started = await settlePromise(async () => {
-        if (!hasSendableContent) return onSideChat(undefined);
+        if (!hasSendableContent) return onSideChat(undefined, settings);
         const attachments = await prepareTurnAttachments({
           environmentId,
           attachments: snapshot.attachments,
@@ -786,24 +794,27 @@ export function useComposerSend(input: ComposerSendInput) {
         // `onSideChat` forks the thread on screen, which may have changed during the upload.
         if (currentRouteThreadKeyRef.current !== routeThreadKey) return false;
         const attachmentIds = boundAttachmentIds(attachments, snapshot.attachments);
-        return onSideChat({
-          attachments,
-          // In-place image edits retain the draft id but change the cached byte fingerprint.
-          draftAttachments: snapshot.attachments.map((attachment) =>
-            attachment.type === "image" ? { id: composerImageDedupKey(attachment) } : attachment,
-          ),
-          ...withMessageContext({
-            text: snapshot.messageText || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
-            context: buildMessageContext({
-              ...snapshot,
-              attachments: snapshot.attachments.map((attachment, index) => ({
-                attachment,
-                attachmentId: attachmentIds[index]!,
-              })),
+        return onSideChat(
+          {
+            attachments,
+            // In-place image edits retain the draft id but change the cached byte fingerprint.
+            draftAttachments: snapshot.attachments.map((attachment) =>
+              attachment.type === "image" ? { id: composerImageDedupKey(attachment) } : attachment,
+            ),
+            ...withMessageContext({
+              text: snapshot.messageText || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+              context: buildMessageContext({
+                ...snapshot,
+                attachments: snapshot.attachments.map((attachment, index) => ({
+                  attachment,
+                  attachmentId: attachmentIds[index]!,
+                })),
+              }),
             }),
-          }),
-          titleSeed: deriveComposerSendTitle(snapshot, m),
-        });
+            titleSeed: deriveComposerSendTitle(snapshot, m),
+          },
+          settings,
+        );
       }).finally(() => {
         sendInFlightRef.current = false;
       });
