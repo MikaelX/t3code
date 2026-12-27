@@ -1,6 +1,6 @@
 # Context in portable handoffs
 
-When you switch providers mid-thread, continue after a portable restart, or fork a thread the provider cannot resume natively, T3 Code transfers a budgeted selection of conversation history to the new provider session.
+When you switch providers mid-thread, move a Claude thread to an account with its own config directory, continue after a portable restart, or fork a thread the provider cannot resume natively, T3 Code transfers a budgeted selection of conversation history to the new provider session.
 
 ## What transfers
 
