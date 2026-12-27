@@ -27,6 +27,11 @@ vi.mock(import("../../state/use-orchestration-command"), async (importOriginal) 
   useOrchestrationCommand: (() => (input: unknown) => state.switchRef(input)) as never,
 }));
 
+vi.mock(import("@t3tools/client-runtime/account-router"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  supportsAccountRouter: () => true,
+}));
+
 vi.mock(import("../../hooks/useThreadActions"), async (importOriginal) => ({
   ...(await importOriginal()),
   useThreadActions: (() => state.threadActions) as never,
@@ -39,9 +44,12 @@ vi.mock(import("../../state/entities"), async (importOriginal) => ({
 }));
 
 import { render } from "../../../test/render";
+import { useAccountPickStore } from "../../accountPickStore";
+import { composerTargetKey } from "../../composerDraftStore";
 import { useThreadLifecycle } from "./useThreadLifecycle";
 
 const environmentId = EnvironmentId.make("environment:test");
+const MODEL_SELECTION = { instanceId: "claudeAgent", model: "claude-opus-4-6" };
 
 function setup() {
   state.childThreadInputs = [];
@@ -105,6 +113,7 @@ function RestoreBranchHarness(props: {
   readonly refreshGitStatus: () => void;
   readonly focusComposer: () => void;
   readonly shell?: EnvironmentThreadShell;
+  readonly settingsSaved?: Promise<void>;
   readonly onShortcuts?: (shortcuts: Shortcuts) => void;
   readonly resetLocalDispatch?: () => void;
   readonly setThreadError?: (threadId: ThreadId | null, error: string | null) => void;
@@ -132,7 +141,10 @@ function RestoreBranchHarness(props: {
     composerRef: {
       current: {
         focusAtEnd: props.focusComposer,
-        getSendContext: () => ({ providerAvailable: true, selectedModelSelection: null }),
+        getSendContext: () => ({
+          providerAvailable: true,
+          selectedModelSelection: MODEL_SELECTION,
+        }),
       },
     } as never,
     composerDraftTarget: { kind: "thread", ref: props.thread.activeThreadRef } as never,
@@ -143,7 +155,10 @@ function RestoreBranchHarness(props: {
     beginLocalDispatch: () => undefined,
     resetLocalDispatch: props.resetLocalDispatch ?? (() => undefined),
     scrollToEnd: () => undefined,
-    persistThreadSettingsForNextTurn: async () => ({ _tag: "Success", value: undefined }) as never,
+    persistThreadSettingsForNextTurn: async () => {
+      await props.settingsSaved;
+      return { _tag: "Success", value: undefined } as never;
+    },
   });
   props.onShortcuts?.(lifecycle.shortcuts);
   return (
@@ -322,3 +337,30 @@ it.each([{ switchThread: false, resets: 1 }])(
     expect(resetLocalDispatch).toHaveBeenCalledTimes(resets);
   },
 );
+
+it("[0001 AC-9] a goal command carries the pick made before it was sent", async () => {
+  setup();
+  const switchRef = vi.fn(async (_input: unknown) => ({ _tag: "Success", value: undefined }));
+  state.switchRef = switchRef;
+  const thread = threadInput("thread:goal-pick", "main");
+  const key = composerTargetKey(thread.activeThreadRef);
+  let saveSettings!: () => void;
+  const settingsSaved = new Promise<void>((resolve) => (saveSettings = resolve));
+  useAccountPickStore.getState().setPick(key, "auto");
+  await using _screen = await render(
+    <RestoreBranchHarness
+      thread={thread}
+      currentRouteThreadKeyRef={{ current: thread.routeThreadKey }}
+      refreshGitStatus={() => undefined}
+      focusComposer={() => undefined}
+      settingsSaved={settingsSaved}
+    />,
+  );
+  await page.getByRole("button", { name: "Clear goal" }).click();
+  useAccountPickStore.getState().setPick(key, "manual");
+  saveSettings();
+  await vi.waitFor(() => expect(switchRef).toHaveBeenCalledTimes(1));
+  expect(switchRef).toHaveBeenCalledWith(
+    expect.objectContaining({ input: expect.objectContaining({ accountPick: "auto" }) }),
+  );
+});

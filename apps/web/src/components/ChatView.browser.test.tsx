@@ -1939,6 +1939,38 @@ it("[0001 AC-9] /side sends the account the user picked", async () => {
   expect(sends()[0]?.accountPick).toBe("manual");
 });
 
+it.each([
+  { path: "message", prompt: "First" },
+  { path: "side chat", prompt: "/side what is this?" },
+])("[0001 AC-9] a $path carries the pick made before it was sent", async ({ path, prompt }) => {
+  await page.viewport(1400, 900);
+  const thread = threadWithHistory(`pick-at-send-${path.replace(" ", "-")}`, 1, CLAUDE_MODEL);
+  const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    capabilities: { accountRouter: true },
+    providers: [CLAUDE_PROVIDER],
+    holdCommand: (command) => command.type === "thread.runtime-mode.set",
+  });
+  await using _app = await openRoutedThread(thread);
+  useAccountPickStore.getState().setPick(composerTargetKey(ref), "auto");
+  useComposerDraftStore.getState().setRuntimeMode(ref, "approval-required");
+
+  await insertText(prompt);
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(dispatchedCommands().map((command) => command.type)).toContain(
+      "thread.runtime-mode.set",
+    ),
+  );
+  useAccountPickStore.getState().setPick(composerTargetKey(ref), "manual");
+  await acceptPendingCommand();
+
+  await vi.waitFor(() => expect(sends()).toHaveLength(1));
+  expect(sends()[0]?.accountPick).toBe("auto");
+  expect(useAccountPickStore.getState().picks[composerTargetKey(ref)]).toBe("manual");
+});
+
 it("[0001 AC-9] compacts on the picked account before sending to it", async () => {
   const history = threadWithHistory("compact-pick", 1, CLAUDE_MODEL);
   const created = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
