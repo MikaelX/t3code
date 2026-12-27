@@ -100,8 +100,8 @@ const PNG = Uint8Array.from(
   (char) => char.charCodeAt(0),
 );
 
-/** Accepts every attachment upload without sending its bytes, until disposed. */
-function acceptAttachmentUploads(): Disposable {
+/** Accepts every attachment upload once `held` settles, without sending its bytes, until disposed. */
+function acceptAttachmentUploads(held: Promise<void> = Promise.resolve()): Disposable {
   const mint = answerRpc(WS_METHODS.attachmentsCreateUploadUrl, () =>
     Effect.succeed({ attachmentId: "upload-1", relativeUrl: "/upload", expiresAt: 0 }),
   );
@@ -113,7 +113,7 @@ function acceptAttachmentUploads(): Disposable {
   const send = vi.spyOn(XMLHttpRequest.prototype, "send").mockImplementation(function (
     this: XMLHttpRequest,
   ) {
-    queueMicrotask(() => this.dispatchEvent(new ProgressEvent("load")));
+    void held.then(() => this.dispatchEvent(new ProgressEvent("load")));
   });
   return {
     [Symbol.dispose]: () => {
@@ -1969,6 +1969,105 @@ it.each([
   await vi.waitFor(() => expect(sends()).toHaveLength(1));
   expect(sends()[0]?.accountPick).toBe("auto");
   expect(useAccountPickStore.getState().picks[composerTargetKey(ref)]).toBe("manual");
+});
+
+const CLAUDE_TWO_MODELS = {
+  ...CLAUDE_PROVIDER,
+  models: [
+    ...CLAUDE_PROVIDER.models,
+    {
+      slug: "claude-sonnet-4-6",
+      name: "Claude Sonnet 4.6",
+      isCustom: false,
+      capabilities: null,
+    },
+  ],
+};
+
+/** Picks another account, model and permission mode, as for the next message. */
+function pickForNextMessage(ref: ReturnType<typeof scopeThreadRef>) {
+  useAccountPickStore.getState().setPick(composerTargetKey(ref), "manual");
+  useComposerDraftStore
+    .getState()
+    .setModelSelection(ref, createModelSelection(CLAUDE_MODEL.instanceId, "claude-sonnet-4-6"), {
+      explicit: true,
+    });
+  useComposerDraftStore.getState().setRuntimeMode(ref, "approval-required");
+}
+
+it("[0001 AC-9] /side keeps the account, model and permissions it was sent with during an upload", async () => {
+  await page.viewport(1400, 900);
+  const thread = threadWithHistory("side-held-upload", 1, CLAUDE_MODEL);
+  const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    capabilities: { accountRouter: true },
+    providers: [CLAUDE_TWO_MODELS],
+  });
+  await using _app = await openRoutedThread(thread);
+  useAccountPickStore.getState().setPick(composerTargetKey(ref), "auto");
+  let finishUpload = () => {};
+  using _uploads = acceptAttachmentUploads(
+    new Promise<void>((resolve) => (finishUpload = resolve)),
+  );
+  const clipboardData = new DataTransfer();
+  clipboardData.items.add(new File([PNG], "shot.png", { type: "image/png" }));
+  const editor = page.getByTestId("composer-editor").first();
+  editor
+    .element()
+    .dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole("img", { name: "shot.png" })).toBeVisible();
+
+  await insertText("/side what is this?");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(editor).not.toHaveTextContent("/side");
+  await act(async () => pickForNextMessage(ref));
+  await expect.element(page.getByRole("button", { name: /Sonnet 4\.6/ }).first()).toBeVisible();
+  expect(dispatchedCommands().map((command) => command.type)).not.toContain("thread.fork");
+  finishUpload();
+
+  await vi.waitFor(() => expect(sends()).toHaveLength(1));
+  expect(sends()[0]).toMatchObject({
+    accountPick: "auto",
+    modelSelection: { model: CLAUDE_MODEL.model },
+  });
+  expect(dispatchedCommands().map((command) => command.type)).not.toContain(
+    "thread.runtime-mode.set",
+  );
+  expect(useAccountPickStore.getState().picks[composerTargetKey(ref)]).toBe("manual");
+});
+
+it("[0001 AC-9] /side keeps its account and model when a stored fork turns out used", async () => {
+  await page.viewport(1400, 900);
+  const thread = threadWithHistory("side-retry", 1, CLAUDE_MODEL);
+  const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  const forks = () => dispatchedCommands().filter((command) => command.type === "thread.fork");
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    capabilities: { accountRouter: true },
+    providers: [CLAUDE_TWO_MODELS],
+    holdCommand: (command) => {
+      if (command.type === "thread.fork" && forks().length === 1) pickForNextMessage(ref);
+      return false;
+    },
+  });
+  await using _app = await openRoutedThread(thread);
+  useAccountPickStore.getState().setPick(composerTargetKey(ref), "auto");
+  // Left by a reload mid-fork. Fake threads always have a user message, so the fork reads as used.
+  window.sessionStorage.setItem(
+    `t3code.side-chat-unconfirmed-fork.${ref.environmentId}.${ref.threadId}`,
+    JSON.stringify({ targetThreadId: "side-retry-used", commandId: "side-retry-fork" }),
+  );
+
+  await insertText("/side what is this?");
+  await userEvent.keyboard("{Enter}");
+
+  await vi.waitFor(() => expect(sends()).toHaveLength(1));
+  expect(forks()).toHaveLength(2);
+  expect(sends()[0]).toMatchObject({
+    accountPick: "auto",
+    modelSelection: { model: CLAUDE_MODEL.model },
+  });
 });
 
 it("[0001 AC-9] compacts on the picked account before sending to it", async () => {
