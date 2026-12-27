@@ -612,6 +612,9 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     if (!context?.providerAvailable) return;
 
     const threadId = activeThread.id;
+    const threadRef = scopeThreadRef(environmentId, threadId);
+    // Read with the model, before the first await: a later pick belongs to the next message.
+    const accountPick = readAccountPick(threadRef);
     const messageId = newMessageId();
     const createdAt = new Date().toISOString();
     sendInFlightRef.current = true;
@@ -638,8 +641,6 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       runtimeMode,
       interactionMode: DEFAULT_INTERACTION_MODE,
     });
-    const threadRef = scopeThreadRef(environmentId, threadId);
-    const accountPick = readAccountPick(threadRef);
     const result =
       settingsResult._tag === "Failure"
         ? settingsResult

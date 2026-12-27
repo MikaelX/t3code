@@ -542,6 +542,14 @@ export function useComposerSend(input: ComposerSendInput) {
     let sendCtx = detachedOverride
       ? detachedOverride.sendContext
       : composerRef.current?.getSendContext();
+    // Goes with the account in `sendCtx`: a pick made during a wait belongs to the next message.
+    const accountPick = accountPickForDispatch({
+      supported: supportsAccountRouter(
+        appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId))?.environment
+          .capabilities,
+      ),
+      draftPick: useAccountPickStore.getState().picks[composerTargetKey(composerDraftTarget)],
+    });
     // `/side` beats an open question and a plan follow-up, which would send the text to main.
     const sideChatCommand =
       sendCtx && !directAnnotation && !queuedRunEdit.isEditing
@@ -1658,14 +1666,6 @@ export function useComposerSend(input: ComposerSendInput) {
         ? (planAdvanceToNextThread(scopeThreadRef(environmentId, threadIdForSend)) ??
           handleNewThreadInActiveProject)
         : null;
-    // The `/compact` turn goes out first, so it must name the same account as the message.
-    const accountPick = accountPickForDispatch({
-      supported: supportsAccountRouter(
-        appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId))?.environment
-          .capabilities,
-      ),
-      draftPick: useAccountPickStore.getState().picks[composerTargetKey(composerDraftTarget)],
-    });
     if (failure === null && compactBeforeSend) {
       const compactResult = await startThreadTurn({
         environmentId,

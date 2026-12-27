@@ -29,6 +29,7 @@ import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2AccountPick } from "@t3tools/contracts/orchestrationV2";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { stripAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -54,7 +55,6 @@ import {
   environmentThreadShells,
   threadEnvironment,
   forgetSentAccountPick,
-  sentAccountPick,
 } from "../../state/threads.ts";
 
 const NO_SHELL = Atom.make(null);
@@ -200,6 +200,7 @@ export async function startSideChat(
     readonly draftAttachments: ReadonlyArray<{ readonly id: string }>;
     readonly context: OrchestrationMessageContext | undefined;
     readonly modelSelection: ModelSelection | null;
+    readonly accountPick: OrchestrationV2AccountPick | undefined;
     readonly runtimeMode: RuntimeMode;
   },
   reuseUnconfirmed = true,
@@ -207,6 +208,7 @@ export async function startSideChat(
   | { readonly _tag: "Started"; readonly ref: ScopedThreadRef }
   | { readonly _tag: "Failed"; readonly message: string | null }
 > {
+  const { accountPick } = input;
   const { environmentId } = input.source;
   const readShell = (threadId: ThreadId) =>
     appAtomRegistry.get(environmentThreadShells.threadShellAtom({ environmentId, threadId }));
@@ -325,7 +327,6 @@ export async function startSideChat(
       };
     }
   }
-  const accountPick = sentAccountPick(input.source);
   const turnId = CommandId.make(randomUUID());
   const messageId = MessageId.make(randomUUID());
 

@@ -163,6 +163,7 @@ import { pendingReviewCommentsAtom, takeReviewComments } from "../../state/revie
 import {
   environmentThreadDetails,
   sendMessage,
+  sentAccountPick,
   dropStaleAccountPick,
   environmentThreadShells,
 } from "../../state/threads.ts";
@@ -1267,6 +1268,8 @@ export const Composer = memo(function Composer(props: {
     sendingReviewCommentIds: NonNullable<Parameters<typeof takeReviewComments>[2]>,
   ) => {
     setError(null);
+    // Goes with `picks.selection`: a pick made during an upload belongs to the next message.
+    const accountPick = sentAccountPick(props.threadRef);
     const approvals = props.run?.approvals ?? [];
     // A redirect's text answers its approval, so a command there is that text.
     const threadCommand =
@@ -1434,6 +1437,7 @@ export const Composer = memo(function Composer(props: {
         draftAttachments: sending,
         context: sideRecords.length > 0 ? { version: 1, records: sideRecords } : undefined,
         modelSelection: picks.selection,
+        accountPick,
         runtimeMode: picks.runtimeMode,
       });
       if (started._tag === "Failed") {
@@ -1498,7 +1502,7 @@ export const Composer = memo(function Composer(props: {
       ...(controls ? { canSteer: controls.canSteer } : {}),
       ...(freshContext ? { freshContext: true } : {}),
       ...(compactFirst ? { compactFirst: true } : {}),
-      modelSelection: picks.selection,
+      picked: { modelSelection: picks.selection, accountPick },
       onSent: messageSent,
     });
     const failure =

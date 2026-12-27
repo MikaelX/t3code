@@ -439,8 +439,14 @@ export function sendMessage(
     readonly freshContext?: boolean;
     /** apps/mobile's compact-before-send: `/compact` the idle thread's history, then send. */
     readonly compactFirst?: boolean;
-    /** The model the composer shows; without it, the composer's pick. */
-    readonly modelSelection?: ModelSelection | null;
+    /**
+     * What the composer held when the user tapped send, before its uploads; without it, what the
+     * composer holds now.
+     */
+    readonly picked?: {
+      readonly modelSelection: ModelSelection | null;
+      readonly accountPick: OrchestrationV2AccountPick | undefined;
+    };
     /** For a sender that keeps the text until then: the message may wait for a reconnect. */
     readonly onSent?: () => void;
   },
@@ -448,7 +454,7 @@ export function sendMessage(
   const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(input));
   if (thread === null) return Promise.resolve(null);
   const settings = appAtomRegistry.get(composerSettingsAtom(input));
-  const pick = input.modelSelection ?? settings.modelSelection;
+  const pick = input.picked?.modelSelection ?? settings.modelSelection;
   const modelSelection =
     pick && !modelSelectionsEqual(pick, thread.projection.thread.modelSelection) ? pick : undefined;
   const running = thread.projection.runs.some((run) => BUSY_THREAD_STATUSES.has(run.status));
@@ -463,7 +469,7 @@ export function sendMessage(
           activeTurnDefault: readPreferences().followUpBehavior,
           ...(input.canSteer === undefined ? {} : { canSteer: input.canSteer }),
         });
-  const accountPick = sentAccountPick(input);
+  const accountPick = input.picked ? input.picked.accountPick : sentAccountPick(input);
   const runtimeMode = settings.runtimeMode ?? thread.projection.thread.runtimeMode;
   const interactionMode = thread.projection.thread.interactionMode;
   const compaction = input.compactFirst

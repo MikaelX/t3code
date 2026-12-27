@@ -91,6 +91,9 @@ export function useSideChat(input: {
   ): Promise<boolean> => {
     const { message, draft } = content;
     const { runtimeMode, modelSelection } = input.readSettings();
+    // The composer's unsent account pick holds for the side chat it starts. Read with the model,
+    // before the first await.
+    const accountPick = readAccountPick(threadRef);
     const readShell = (targetThreadId: ThreadId) =>
       readThreadShell(scopeThreadRef(threadRef.environmentId, targetThreadId));
     const turnKey = message === undefined ? undefined : sideChatTurnKey(message);
@@ -188,8 +191,6 @@ export function useSideChat(input: {
       const messageId = newMessageId();
 
       unconfirmedForks.write(threadRef, { targetThreadId, commandId: turnId, messageId }, turnKey);
-      // The composer's unsent account pick holds for the side chat it starts.
-      const accountPick = readAccountPick(threadRef);
       const turn = await startThreadTurn({
         environmentId: threadRef.environmentId,
         input: {
@@ -217,9 +218,7 @@ export function useSideChat(input: {
     } else {
       const drafts = useComposerDraftStore.getState();
       if (modelSelection !== undefined) drafts.setModelSelection(targetRef, modelSelection);
-      useAccountPickStore
-        .getState()
-        .setPick(composerTargetKey(targetRef), readAccountPick(threadRef));
+      useAccountPickStore.getState().setPick(composerTargetKey(targetRef), accountPick);
       if (draft !== undefined) drafts.setPrompt(targetRef, draft);
     }
     openPanel(() => useRightPanelStore.getState().openThread(threadRef, targetThreadId));
