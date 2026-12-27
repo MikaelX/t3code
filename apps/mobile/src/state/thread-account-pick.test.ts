@@ -6,7 +6,7 @@ import { modelPickAccountSettings } from "./thread-account-pick";
 
 const claude = ProviderInstanceId.make("claude");
 
-it("[0001 AC-9] sends a pin of the shown account", () => {
+it("[0001 AC-10] sends a pin of the shown account", () => {
   const sent = (pinAccount: boolean) =>
     accountPickForDispatch({
       supported: true,

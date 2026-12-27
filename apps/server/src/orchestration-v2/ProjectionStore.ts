@@ -1104,7 +1104,6 @@ export interface ProjectionStoreV2Shape {
     readonly autoResume: boolean;
     readonly snooze: boolean;
   }) => Effect.Effect<ReadonlyArray<LimitRecoveryRow>, ProjectionStoreV2Error>;
-  /** Epoch ms of the next armed reset or snooze end after `now`, when a waiting thread becomes a candidate. */
   /** Usage-limit failures of these accounts that may still block them. */
   readonly getAccountUsageFailures: (options: {
     readonly now: DateTime.Utc;
@@ -1114,6 +1113,7 @@ export interface ProjectionStoreV2Shape {
   readonly getAccountFailoverCandidates: (options: {
     readonly now: DateTime.Utc;
   }) => Effect.Effect<ReadonlyArray<ProjectionAccountFailoverCandidate>, ProjectionStoreV2Error>;
+  /** Epoch ms of the next armed reset or snooze end after `now`, when a waiting thread becomes a candidate. */
   readonly getLimitRecoveryWakeAt: (
     now: DateTime.Utc,
   ) => Effect.Effect<number | null, ProjectionStoreV2Error>;

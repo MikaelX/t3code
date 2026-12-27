@@ -306,7 +306,7 @@ it("starts a new chat on the model and options the last one was sent with", asyn
   expect(enqueueNewChat.mock.calls[1]?.[0].modelSelection).toEqual(lastUsed);
 });
 
-it("saves the account choice with the chat for the outbox to send", async () => {
+it("[0001 AC-10] saves the account choice with the chat for the outbox to send", async () => {
   await send({ threadId: "auto-account" });
   expect(enqueueNewChat.mock.calls.at(-1)?.[0].accountPick).toBe("auto");
 });

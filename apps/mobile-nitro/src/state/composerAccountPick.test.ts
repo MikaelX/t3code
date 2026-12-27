@@ -15,7 +15,7 @@ const on = (instanceId: ProviderInstanceId, model = "opus"): ModelSelection => (
   model,
 });
 
-it("pins another account, keeps the choice on the same one and takes Auto", () => {
+it("[0001 AC-10] pins another account, keeps the choice on the same one and takes Auto", () => {
   const manual = withModelPick({}, on(work), { threadInstanceId: claude });
   expect(manual.accountPick).toBe("manual");
   expect(withModelPick(manual, on(work, "haiku"), { threadInstanceId: claude }).accountPick).toBe(
@@ -30,20 +30,20 @@ it("pins another account, keeps the choice on the same one and takes Auto", () =
   );
 });
 
-it("forgets only the pick a send carried", () => {
+it("[0001 AC-10] forgets only the pick a send carried", () => {
   const draft = { accountPick: "manual" as const };
   expect(withoutSentAccountPick(draft, "manual")).toEqual({});
   expect(withoutSentAccountPick(draft, "auto")).toBe(draft);
   expect(withoutSentAccountPick(draft, undefined)).toBe(draft);
 });
 
-it("drops a draft account once the server moved the thread", () => {
+it("[0001 AC-10] drops a draft account once the server moved the thread", () => {
   const draft = { modelSelection: on(work), accountPick: "manual" as const };
   expect(withoutStaleAccount(draft, null, claude)).toBe(draft);
   expect(withoutStaleAccount(draft, claude, ProviderInstanceId.make("other"))).toEqual({});
 });
 
-it("drops a draft account the thread moved away from while it was off screen", () => {
+it("[0001 AC-10] drops a draft account the thread moved away from while it was off screen", () => {
   const draft = withModelPick({}, on(work), { threadInstanceId: claude });
   const third = ProviderInstanceId.make("third");
   // First sight of the thread again: no previous account, only the one the draft was made on.
@@ -53,7 +53,7 @@ it("drops a draft account the thread moved away from while it was off screen", (
   expect(withoutStaleAccount(old, null, third)).toBe(old);
 });
 
-it("drops a sent draft account once the thread moves back, even after leaving it", () => {
+it("[0001 AC-10] drops a sent draft account once the thread moves back, even after leaving it", () => {
   const draft = withModelPick({}, on(work), { threadInstanceId: claude });
   // A failed send leaves the thread where it was, and the pick with it.
   expect(withoutStaleAccount(draft, claude, claude)).toBe(draft);
@@ -62,7 +62,7 @@ it("drops a sent draft account once the thread moves back, even after leaving it
   expect(withoutStaleAccount(arrived, null, claude)).not.toHaveProperty("modelSelection");
 });
 
-it("keeps a pin on the shown account for the next send", () => {
+it("[0001 AC-10] keeps a pin on the shown account for the next send", () => {
   const draft = withModelPick({}, on(claude), {
     shownInstanceId: claude,
     threadInstanceId: claude,

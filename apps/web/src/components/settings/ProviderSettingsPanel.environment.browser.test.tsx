@@ -544,7 +544,7 @@ describe("EnvironmentProviderSettings account router", () => {
       .element()
       .textContent!.match(/(Work|Home) account/g);
 
-  it("[0001 AC-8] shows the saved order and saves a keyboard reorder", async () => {
+  it.each(["keyboard", "pointer"])("[0001 AC-8] saves the order after a %s drag", async (by) => {
     await setup();
     await setAccountRouterSupport(true);
     state.settings = { ...accounts, providerOrder: [homeId, workId] };
@@ -552,10 +552,18 @@ describe("EnvironmentProviderSettings account router", () => {
 
     expect(names()).toEqual(["Home account", "Work account"]);
     const handle = page.getByRole("button", { name: "Reorder Work account, position 2" });
-    (handle.element() as HTMLElement).focus();
-    await userEvent.keyboard(" ");
-    await userEvent.keyboard("{ArrowUp}");
-    await userEvent.keyboard(" ");
+    if (by === "pointer") {
+      await userEvent.dragAndDrop(
+        handle,
+        page.getByRole("button", { name: "Reorder Home account, position 1" }),
+        { steps: 10 },
+      );
+    } else {
+      (handle.element() as HTMLElement).focus();
+      await userEvent.keyboard(" ");
+      await userEvent.keyboard("{ArrowUp}");
+      await userEvent.keyboard(" ");
+    }
 
     await vi.waitFor(() => expect(state.updateSettings).toHaveBeenCalledOnce());
     const order = state.updateSettings.mock.calls[0]![0].providerOrder as string[];
