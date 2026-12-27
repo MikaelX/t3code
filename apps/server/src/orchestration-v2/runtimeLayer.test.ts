@@ -1,3 +1,4 @@
+import * as NodeUtil from "node:util";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
@@ -59,7 +60,10 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Logger from "effect/Logger";
+import * as Tracer from "effect/Tracer";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
@@ -7407,11 +7411,17 @@ const picks = (projection: { readonly turnItems: ReadonlyArray<OrchestrationV2Tu
       : [],
   );
 
+/** What a provider error can carry and no log may show. */
+const REFUSAL_DETAIL = "sk-ant-secret owner@example.com /Users/owner/.claude/.credentials.json";
+
 /** A usage-limit sweep of its own, run only when the test calls it. */
 const makeSweep = Effect.gen(function* () {
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const attempts: Array<{ readonly threadId: ThreadId; readonly refuse: boolean }> = [];
   const refused = new Set<ThreadId>();
+  /** Threads whose refusal cannot be recorded either. */
+  const unrecorded = new Set<ThreadId>();
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
   let sweep: Effect.Effect<void> | undefined;
   yield* Layer.build(
     Layer.fresh(UsageLimitRecoveryWorker.layer).pipe(
@@ -7432,15 +7442,24 @@ const makeSweep = Effect.gen(function* () {
             if (command.type === "message.dispatch" && "accountFailoverOfRunId" in command) {
               const refuse = refused.has(command.threadId);
               attempts.push({ threadId: command.threadId, refuse });
-              if (refuse) return Effect.die("refused");
+              if (refuse) return Effect.die(new Error(REFUSAL_DETAIL));
             }
             return threads.dispatch(command);
           },
         }),
       ),
+      Layer.provide(
+        Layer.succeed(Orchestrator.OrchestratorV2, {
+          ...orchestrator,
+          dispatch: (command) =>
+            command.type === "thread.account-failover.refuse" && unrecorded.has(command.threadId)
+              ? Effect.die(new Error(REFUSAL_DETAIL))
+              : orchestrator.dispatch(command),
+        }),
+      ),
     ),
   );
-  return { run: Effect.suspend(() => sweep!), attempts, refused };
+  return { run: Effect.suspend(() => sweep!), attempts, refused, unrecorded };
 });
 
 /** Gives the thread a live provider session with a native thread, as a finished turn does. */
@@ -7682,6 +7701,70 @@ it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
     }),
   );
 
+  it.effect.each(["snoozed", "a subagent of a settled thread"] as const)(
+    "0001 AC-5 the handler refuses to fail over a thread that is now %s",
+    (state) =>
+      Effect.gen(function* () {
+        const key = `late-${state.split(" ")[0]}`;
+        const thread = yield* setup(key);
+        const sent = yield* thread.send();
+        yield* thread.finish(true);
+        const events = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const { thread: current } = yield* thread.orchestrator.getThreadProjection(thread.threadId);
+        const parent = {
+          ...current,
+          id: ThreadId.make(`router:${key}:parent`),
+          settledOverride: "settled" as const,
+        };
+        yield* events.write({
+          commandId: CommandId.make(`router:${key}:state`),
+          events: [
+            {
+              id: EventId.make(`router:${key}:parent`),
+              type: "thread.created",
+              threadId: parent.id,
+              occurredAt: now,
+              payload: parent,
+            },
+            {
+              id: EventId.make(`router:${key}:state`),
+              type: "thread.metadata-updated",
+              threadId: thread.threadId,
+              occurredAt: now,
+              payload:
+                state === "snoozed"
+                  ? { ...current, snoozedUntil: DateTime.add(now, { hours: 2 }) }
+                  : {
+                      ...current,
+                      lineage: {
+                        ...current.lineage,
+                        parentThreadId: parent.id,
+                        relationshipToParent: "subagent",
+                      },
+                    },
+            },
+          ],
+        });
+        const failure = yield* thread.orchestrator
+          .dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`router:${key}:failover`),
+            messageId: MessageId.make(`router:${key}:failover`),
+            threadId: thread.threadId,
+            text: "Continue where you left off.",
+            attachments: [],
+            modelSelection: claudeSelection(claudeInstanceId),
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "agent",
+            creationSource: "server",
+            accountFailoverOfRunId: sent.runs[0]!.id,
+          })
+          .pipe(Effect.flip);
+        assert.include(String(failure.cause), "failed over");
+      }),
+  );
+
   it.effect("0001 AC-6 a named account pins the thread and is applied", () =>
     Effect.gen(function* () {
       const thread = yield* setup("named", { accountNamed: true });
@@ -7689,6 +7772,28 @@ it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
       assert.isTrue(first.thread.accountRoute?.pinned);
       assert.equal(first.runs[0]?.providerInstanceId, claudeInstanceId);
       assert.deepEqual(picks(first), []);
+    }),
+  );
+
+  it.effect("0001 NFR-1 reads the account blocks only when the router ranks accounts", () =>
+    Effect.gen(function* () {
+      const thread = yield* setup("blocks-read");
+      let reads = 0;
+      const tracer = Tracer.make({
+        span: (options) => {
+          if (options.name === "ProjectionStore.getAccountUsageFailures") reads += 1;
+          return new Tracer.NativeSpan(options);
+        },
+      });
+      yield* thread.send().pipe(Effect.withTracer(tracer));
+      assert.equal(reads, 1);
+      // A run is active, then the user picks the account, then the thread is pinned.
+      yield* thread.send().pipe(Effect.withTracer(tracer));
+      yield* thread
+        .send({ instanceId: claudeInstanceId, accountPick: "manual" })
+        .pipe(Effect.withTracer(tracer));
+      yield* thread.send().pipe(Effect.withTracer(tracer));
+      assert.equal(reads, 1);
     }),
   );
 
@@ -7873,6 +7978,37 @@ it.layer(layerRouterTest)("Claude account router dispatch", (it) => {
       const resumed = yield* read;
       assert.equal(resumed.runs.length, 2);
       assert.equal(resumed.runs[1]?.usageLimitContinuationOfRunId, resumed.runs[0]!.id);
+    }),
+  );
+
+  it.effect("0001 AC-5 normal recovery takes a refused failover that cannot be recorded", () =>
+    Effect.gen(function* () {
+      const thread = yield* setup("refused-unrecorded");
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* settings.updateSettings({ autoResumeLimitedThreads: true });
+      yield* Effect.addFinalizer(() =>
+        settings.updateSettings({ autoResumeLimitedThreads: false }).pipe(Effect.orDie),
+      );
+      const sweep = yield* makeSweep;
+      sweep.refused.add(thread.threadId);
+      sweep.unrecorded.add(thread.threadId);
+      yield* thread.send();
+      yield* thread.finish(true);
+      const logged: Array<string> = [];
+      const logger = Logger.make(({ message, cause }) => {
+        logged.push(`${NodeUtil.inspect(message, { depth: 10 })} ${Cause.pretty(cause)}`);
+      });
+      yield* sweep.run.pipe(Effect.provide(Logger.layer([logger])));
+      yield* sweep.run;
+      yield* sweep.run;
+      assert.equal(sweep.attempts.length, 1);
+      const armed = yield* thread.orchestrator.getThreadProjection(thread.threadId);
+      assert.equal(armed.thread.limitRecovery?.runId, armed.runs[0]!.id);
+      // NFR-4: the refusal is logged without what the provider error said.
+      const text = logged.join("\n");
+      assert.include(text, "account-failover.refused");
+      assert.include(text, "account-failover.record-failed");
+      assert.notMatch(text, /sk-ant|owner|credentials/);
     }),
   );
 
@@ -8208,6 +8344,16 @@ it.layer(layerRouterSharedHomeTest)("Claude account router with a shared home", 
         Effect.gen(function* () {
           yield* reportBackgroundWork;
           const kept = yield* thread.send();
+          assert.equal(kept.runs.at(-1)?.providerInstanceId, claudeSecondInstanceId);
+          assert.equal(picks(kept).length, 1);
+        }),
+      );
+      yield* thread.finish();
+      // A stale draft that already names the router's choice is no reason to refuse the message.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* reportBackgroundWork;
+          const kept = yield* thread.send({ instanceId: claudeInstanceId });
           assert.equal(kept.runs.at(-1)?.providerInstanceId, claudeSecondInstanceId);
           assert.equal(picks(kept).length, 1);
         }),

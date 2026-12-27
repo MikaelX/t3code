@@ -1,3 +1,4 @@
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -15,7 +16,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { routineSpan } from "@t3tools/shared/observability";
-import { CommandId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, type RunId } from "@t3tools/contracts/baseSchemas";
 import { deriveAccountBlocks } from "./accountRouter.ts";
 import { failoverCommand, limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
@@ -28,6 +29,10 @@ const affectsLimitRecovery = (event: OrchestrationV2DomainEvent) =>
   event.type.startsWith("provider-session.") ||
   (event.type === "turn-item.updated" && event.payload.type === "error");
 
+// Names only: a provider error's message can hold a path, an email or a token.
+const errorNames = (cause: Cause.Cause<unknown>) =>
+  Cause.prettyErrors(cause).map((error) => error.name);
+
 const makeSweep = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const threads = yield* ThreadManagement.ThreadManagementService;
@@ -38,6 +43,8 @@ const makeSweep = Effect.gen(function* () {
   const due = DueHint.make();
   // A limited thread waits for a target, so a usage refresh can give it one.
   let awaitingTarget = false;
+  // Refused runs whose refusal could not be recorded: normal recovery has these threads.
+  const unrecorded = new Set<RunId>();
 
   /**
    * Continues limited threads on another account. Returns the threads normal
@@ -54,7 +61,9 @@ const makeSweep = Effect.gen(function* () {
     const candidates =
       optedIn.length < 2 || Option.isNone(providerRegistry)
         ? []
-        : yield* projections.getAccountFailoverCandidates({ now });
+        : (yield* projections.getAccountFailoverCandidates({ now })).filter(
+            (candidate) => !unrecorded.has(candidate.runId),
+          );
     // Set before the snapshots are read, so a refresh in between still wakes the worker.
     awaitingTarget = candidates.length > 0;
     if (candidates.length === 0 || Option.isNone(providerRegistry)) {
@@ -98,7 +107,7 @@ const makeSweep = Effect.gen(function* () {
         Effect.catchCause((cause) =>
           Effect.logWarning("orchestration-v2.account-failover.refused", {
             threadId: candidate.threadId,
-            cause,
+            errors: errorNames(cause),
           }).pipe(
             // One attempt per run: record it, so normal recovery takes the thread.
             Effect.andThen(
@@ -114,8 +123,15 @@ const makeSweep = Effect.gen(function* () {
             Effect.catchCause((refusal) =>
               Effect.logWarning("orchestration-v2.account-failover.record-failed", {
                 threadId: candidate.threadId,
-                cause: refusal,
-              }),
+                errors: errorNames(refusal),
+              }).pipe(
+                Effect.andThen(
+                  Effect.sync(() => {
+                    unrecorded.add(candidate.runId);
+                    handled.delete(candidate.threadId);
+                  }),
+                ),
+              ),
             ),
           ),
         ),

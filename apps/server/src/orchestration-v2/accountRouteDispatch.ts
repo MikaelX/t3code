@@ -66,14 +66,24 @@ export interface DispatchAccount {
   readonly pick: OrchestrationV2AccountRoutePick | null;
 }
 
-export function decideDispatchAccount(input: DispatchAccountInput): DispatchAccount {
+/** The account when no ranking is needed, so `blocks` need not be read; null when it is. */
+export function unrankedDispatchAccount(
+  input: Omit<DispatchAccountInput, "blocks">,
+): DispatchAccount | null {
   const requested = { instanceId: input.requestedInstanceId, pick: null };
   // The user or a named source chose it, or the command leaves Claude.
   if (input.pool.length === 0 || input.pick === "manual" || input.named) return requested;
   if (!input.requestedIsClaude) return requested;
   // A client can resend an old draft, so without a pick the thread keeps its account.
-  const kept = { instanceId: input.threadInstanceId, pick: null };
-  if (input.busy || (input.pick === undefined && input.route?.pinned === true)) return kept;
+  if (input.busy || (input.pick === undefined && input.route?.pinned === true)) {
+    return { instanceId: input.threadInstanceId, pick: null };
+  }
+  return null;
+}
+
+export function decideDispatchAccount(input: DispatchAccountInput): DispatchAccount {
+  const unranked = unrankedDispatchAccount(input);
+  if (unranked !== null) return unranked;
   const pick = routeAccount({
     pool: input.providers.filter((provider) => input.pool.includes(provider.instanceId)),
     model: input.model,
@@ -82,5 +92,5 @@ export function decideDispatchAccount(input: DispatchAccountInput): DispatchAcco
     now: input.now,
     ...(input.hasRuns ? { currentInstanceId: input.threadInstanceId } : {}),
   });
-  return pick === null ? kept : { instanceId: pick.instanceId, pick };
+  return { instanceId: pick?.instanceId ?? input.threadInstanceId, pick };
 }
